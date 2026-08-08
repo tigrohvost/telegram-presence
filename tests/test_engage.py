@@ -722,3 +722,25 @@ def test_dropped_direct_address_is_visible_in_the_trace():
         proactive_reason="autonomy master off", topic_entry={}, return_held=True,
     )
     assert trace[0]["self_is_addressee"] == "yes"
+
+
+def test_a_lookalike_handle_is_not_a_mention_of_the_agent():
+    """Regression (upstream 2026-07-28): @ashe_rain is a different user whose
+    nick contains the agent's name. Treating any @-term as a hard cue produced
+    replies to messages meant for someone else."""
+    assert te._addressed_kind(["@ashe_rain"], True) == "name_only"
+    assert te._addressed_kind(["@rain_bot_2"], True) == "name_only"
+    assert te._addressed_kind(["@rain_ouroboros"], True) == "mention"
+    assert te._addressed_kind(["@rain"], True) == "mention"
+    assert te._addressed_kind(["reply_to_me", "@ashe_rain"], True) == "reply"
+
+
+def test_a_duplicated_match_yields_one_candidate():
+    """The dedup set was built after the matches loop, so a message repeated
+    inside `matches` produced two candidates for the same id."""
+    row = {"message_id": 7, "sender_id": 9, "snippet": "hi @rain_ouroboros",
+           "matched_terms": ["@rain_ouroboros"], "ts": 10.0}
+    packet = {"status": "ok", "self_id": 1,
+              "matches": [dict(row), dict(row)], "recent": [dict(row)]}
+    out = te.candidates_from_packet(packet, chat="@examplechat")
+    assert [c.message_id for c in out] == [7]

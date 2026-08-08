@@ -151,6 +151,8 @@ hooks.configure(
     name_terms=("rain", "рейн"),          # addressed-detection terms
     state_loader=load_my_state,            # () -> dict
     voice_card_loader=my_voice_card,       # (drive_root) -> str persona text
+    self_reference_invariant="",           # rule appended after the voice card
+    self_reference_violation=None,         # (str) -> bool, triggers regeneration
 )
 
 result = run_telegram_engage_cycle(

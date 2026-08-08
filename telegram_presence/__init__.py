@@ -27,6 +27,16 @@ rather than in attempts. Authorship of the agent's own group messages is
 recorded from the send path and persisted, so a reply to one of them is scored
 as a reply rather than a bare-name mention.
 
+0.4.0 syncs the remaining upstream delta. An `@`-term is a mention only when the
+handle is the agent's own, so a lookalike nick no longer reads as a direct
+address. A duplicated row inside one candidate packet yields one candidate.
+Roster entities carry an `address_form` that only an explicit statement changes,
+and records for one agent seen under different spellings merge into the earliest
+one. A host can install a self-reference rule through the hooks layer, enforced
+on the composer, the light draft and the draft fallback by regeneration or by
+holding the message. A reply delivered through the outbox directly is recorded
+in the action log as `reply_sent`.
+
 Everything host-specific (LLM calls, Telegram I/O, persona, state store) is
 injected. Reusable outbound primitives add correlated envelopes and a durable,
 bounded-retry outbox without importing Rain or a Telegram SDK.
@@ -43,7 +53,7 @@ from telegram_presence.group_delivery import (
 from telegram_presence.outbox import DurableOutbox
 from telegram_presence.roster import entities_block, list_entities, remember_entity
 
-__version__ = "0.3.2"
+__version__ = "0.4.0"
 __all__ = [
     "hooks",
     "run_telegram_engage_cycle",

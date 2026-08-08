@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from telegram_presence import delegate as td
+from telegram_presence import hooks
 from telegram_presence import engage as te
 from telegram_presence.delegate import (DELEGATE_MAX_REPLY_CHARS,
                                            build_composer_messages,
@@ -245,3 +247,49 @@ def test_depth_policy_delegates_truncated_addressed_question():
         "from": "reply",
         "to": "delegate",
     }]
+
+
+# --- injectable self-reference invariant ---
+
+def _masculine_ru(text: str) -> bool:
+    import re
+    return bool(re.search(r"\bя сделал\b", str(text or "")))
+
+
+def test_the_invariant_sits_after_the_voice_card_so_an_override_cannot_weaken_it():
+    hooks.configure(self_reference_invariant="RULE: always feminine.")
+    messages = td.build_composer_messages(
+        question_text="как дела?", sender_label="@someone", thread="",
+        voice_card="VOICE CARD: speak plainly.")
+    system = messages[0]["content"]
+    assert system.index("VOICE CARD") < system.index("RULE: always feminine.")
+
+
+def test_a_violating_composed_reply_is_regenerated_once():
+    hooks.configure(self_reference_invariant="RULE: always feminine.",
+                    self_reference_violation=_masculine_ru)
+    calls = []
+
+    def run_llm(messages):
+        calls.append(messages)
+        return "я сделал это" if len(calls) == 1 else "я сделала это"
+
+    out = td.compose_delegate_reply(run_llm=run_llm, question_text="и?",
+                                    sender_label="@someone", thread="")
+    assert out == "я сделала это"
+    assert len(calls) == 2
+    assert "RULE: always feminine." in calls[1][-1]["content"]
+
+
+def test_a_clean_composed_reply_is_not_regenerated():
+    hooks.configure(self_reference_invariant="RULE: always feminine.",
+                    self_reference_violation=_masculine_ru)
+    calls = []
+
+    def run_llm(messages):
+        calls.append(messages)
+        return "я сделала это"
+
+    assert td.compose_delegate_reply(run_llm=run_llm, question_text="и?",
+                                     sender_label="@someone", thread="") == "я сделала это"
+    assert len(calls) == 1

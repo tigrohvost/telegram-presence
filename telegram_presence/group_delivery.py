@@ -219,6 +219,34 @@ class GroupActionDeadLettered(RuntimeError):
         self.record = record
 
 
+def _record_own_reply(drive_root: Any, record: "GroupAction") -> None:
+    """Record a delivered group message as the agent's own utterance.
+
+    The engage cycle logs its own replies, but a message sent through the
+    outbox directly — a host tool posting into the group — left no record
+    anywhere, so the agent's side of those conversations never reached the
+    host's memory layer. Same log, same shape, but a distinct ``action``:
+    engage's dedup and crash-gap reconciliation read ``reply`` rows and must
+    keep owning that state machine. Delivery must never fail over this write.
+    """
+    try:
+        path = pathlib.Path(drive_root) / "state" / "telegram_engage_actions.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "ts": time.time(),
+                "action": "reply_sent",
+                "chat": record.chat,
+                "message_id": int(record.msg_id),
+                "text": record.payload,
+                "action_id": record.action_id,
+                "via": "tool",
+            }, ensure_ascii=False) + "\n")
+    except Exception:
+        log.debug("telegram_group_delivery: own-reply log write unavailable",
+                  exc_info=True)
+
+
 def _remember_own_group_messages(drive_root: Any, chat: str,
                                  message_ids: list[int]) -> None:
     """Mark a delivered group message as the agent's own.
@@ -546,6 +574,7 @@ class GroupActionOutbox:
                 (json.dumps(message_ids), self._now(), action_id),
             )
         if current.action == "reply":
+            _record_own_reply(self.drive_root, current)
             _remember_own_group_messages(self.drive_root, current.chat, message_ids)
         return ack
 

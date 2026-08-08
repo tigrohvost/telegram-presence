@@ -195,12 +195,20 @@ def _clean_handle(value: Any) -> Optional[str]:
 
 def _addressed_kind(matched_terms: Any, addressed: bool) -> str:
     """Hard (mention/reply) vs soft (name_only) vs none — lets the agent treat
-    a bare third-person name mention more cautiously than an @tag or a reply."""
+    a bare third-person name mention more cautiously than an @tag or a reply.
+
+    A @-term is only a mention if the handle (without @) is one of
+    SELF_HANDLES. ``@ashe_rain`` is not a mention of ``rain_ouroboros`` — it is
+    a mention of a different user whose nick happens to contain the agent's
+    name, and treating it as a hard cue produced replies to messages meant for
+    someone else (upstream 2026-07-28).
+    """
     terms = [str(t).lower() for t in (matched_terms or [])]
     if "reply_to_me" in terms:
         return "reply"
-    if any(t.startswith("@") for t in terms):
-        return "mention"
+    for term in terms:
+        if term.startswith("@") and term.lstrip("@") in SELF_HANDLES:
+            return "mention"
     if terms:
         return "name_only"
     return "name_only" if addressed else "none"
@@ -272,15 +280,17 @@ def candidates_from_packet(packet: dict, chat: str = "") -> List[Candidate]:
             if handle:
                 id2user[it["message_id"]] = handle
     out: list[Candidate] = []
+    seen: set[int] = set()
     for m in packet.get("matches") or []:
         c = _candidate_from_row(m, True, self_id, id2user, chat)
-        if c is not None:
+        if c is not None and c.message_id not in seen:
             out.append(c)
-    seen = {c.message_id for c in out}
+            seen.add(c.message_id)
     for r in packet.get("recent") or []:
         c = _candidate_from_row(r, False, self_id, id2user, chat)
         if c is not None and c.message_id not in seen:
             out.append(c)
+            seen.add(c.message_id)
     return out
 
 
@@ -1003,6 +1013,12 @@ def apply_depth_policy(plans: list[ActionPlan], *, cand_by_id: dict,
             why = ""
             if p.depth == "deep":
                 why = "depth_deep"
+            elif _hooks.violates_self_reference(p.text or ""):
+                # The light decider's own draft broke the self-reference rule.
+                # Route it to the composer, which carries the invariant and
+                # regenerates — never patch words in place, or quotes and talk
+                # about other people get mangled.
+                why = "self_reference_violation"
             elif p.message_id not in addressed_ids:
                 out.append(p)
                 continue
@@ -1044,6 +1060,13 @@ def validate_actions(
         nonlocal addressed_replies, unaddressed_reply_used
         text = (p.text or "").strip()
         if not text or len(text) > ENGAGE_MAX_REPLY_CHARS:
+            return False
+        if _hooks.violates_self_reference(text):
+            # Last gate before an undelegated draft leaves for the chat: hold
+            # the message for the next cycle rather than speak wrongly about
+            # the agent itself.
+            log.warning("telegram_engage: self-reference violation in draft, holding")
+            deferred.add(p.message_id)
             return False
         if p.message_id in addressed_ids:
             if addressed_replies >= ENGAGE_ADDRESSED_REPLIES_PER_CYCLE:
@@ -1147,7 +1170,9 @@ def _resolve_delegate_plans(plans: list[ActionPlan], *, cand_by_id: dict, chat: 
     deferred: set[int] = set()
 
     def _fallback(p: ActionPlan) -> bool:
-        if (p.text or "").strip():
+        # The composer is what enforces the self-reference invariant; this
+        # draft fallback has no such guard, so a violating draft waits instead.
+        if (p.text or "").strip() and not _hooks.violates_self_reference(p.text or ""):
             out.append(replace(p, action="reply"))
             return True
         deferred.add(p.message_id)

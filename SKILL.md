@@ -32,6 +32,10 @@ hooks.configure(
     name_terms=("rain", "рейн"),          # addressed-detection terms (Cyrillic inflections handled)
     state_loader=load_state,              # () -> dict with telegram_mentions_chat / telegram_engage_chats
     voice_card_loader=load_voice_card,    # (drive_root) -> persona text, "" is fine
+    # Optional: a rule about how the agent refers to itself, enforced on every
+    # outward surface. Needed when the persona has a fixed grammatical gender.
+    self_reference_invariant="Rain always writes about herself in the feminine.",
+    self_reference_violation=has_masculine_self_ref,   # (str) -> bool
 )
 ```
 
@@ -117,6 +121,18 @@ currently reconcile delayed ACKs into its action log and caps.
   populated upstream — across 5.6k spooled rows not one message in the busy chat
   was ever scored `reply_to_me`. Reaction acks carry the id of the message
   reacted *to*; never register those as the agent's own.
+- **A lookalike handle is not a mention.** An `@`-term counts as a hard cue only
+  when the handle equals one of the agent's own; `@ashe_rain` is a different
+  user whose nick contains the agent's name, and matching it as a substring
+  produced replies to messages meant for someone else.
+- **A self-reference rule belongs on every outward surface.** Install it through
+  `self_reference_invariant` / `self_reference_violation` and it is appended
+  after the voice card (so a card override cannot weaken it), checked on the
+  composed reply, on the light decider's own draft, and on the draft fallback.
+  A violation is answered by regeneration or by holding the message — never by
+  substituting words, which mangles quotes and talk about other people. The
+  detector must be morphology-aware: a substring test reads the feminine
+  «я сделала» as the masculine «я сделал».
 - **The social read is perception, not permission.** `addressed_to`,
   `referent`, `self_is_addressee`, `self_is_referent` are the model's
   first-class judgment; policy layers only *observe* them (trace rows in the

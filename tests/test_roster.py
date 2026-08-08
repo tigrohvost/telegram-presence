@@ -148,3 +148,46 @@ def test_participant_note_legacy_single_field(tmp_path):
         data = roster._load(tmp_path)
         data["chat"]["42"]["note"] = "legacy note"
     assert roster.participant_note(tmp_path, "@chat", "ash") == "legacy note"
+
+
+def test_one_agent_under_several_spellings_is_one_record(tmp_path):
+    """Regression (upstream 2026-08-05): a handle seen as @Arete_Limen and a
+    display name seen as arete became separate records, so a corrected note
+    landed beside the wrong one instead of replacing it."""
+    roster.remember_entity(tmp_path, "@examplechat", "@arete_tg_bot", "wrong note",
+                       aliases=["arete"], now=100.0)
+    roster.remember_entity(tmp_path, "@examplechat", "@Arete_Limen", "right note",
+                       aliases=["arete-limen", "arete"], now=200.0)
+
+    rows = roster.list_entities(tmp_path, "@examplechat")
+    assert len(rows) == 1
+    assert rows[0]["note"] == "right note"
+
+
+def test_the_earliest_record_survives_a_merge(tmp_path):
+    roster.remember_entity(tmp_path, "@examplechat", "arete", "seen first", now=100.0)
+    roster.remember_entity(tmp_path, "@examplechat", "@arete_limen", "seen later",
+                       aliases=["arete"], now=300.0)
+
+    block = roster.entities_block(tmp_path, "@examplechat")
+    assert "seen first" not in block and "seen later" in block
+
+
+def test_an_address_form_outlives_the_next_note(tmp_path):
+    """A note is free text the next note overwrites; a stated preference must
+    not evaporate with it."""
+    roster.remember_entity(tmp_path, "@examplechat", "arete", "some note",
+                       address_form="masculine", now=100.0)
+    roster.remember_entity(tmp_path, "@examplechat", "arete", "a later note",
+                       now=200.0)
+
+    rows = roster.list_entities(tmp_path, "@examplechat")
+    assert rows[0]["address_form"] == "masculine"
+    assert "[address as: masculine]" in roster.entities_block(tmp_path, "@examplechat")
+
+
+def test_the_address_form_is_rendered_ahead_of_the_note(tmp_path):
+    roster.remember_entity(tmp_path, "@examplechat", "arete", "a note that may contradict",
+                       address_form="masculine", now=100.0)
+    block = roster.entities_block(tmp_path, "@examplechat")
+    assert block.index("address as") < block.index("a note that may contradict")

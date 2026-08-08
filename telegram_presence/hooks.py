@@ -64,6 +64,8 @@ _state_loader: Callable[[], dict] = lambda: {}
 _voice_card_loader: Callable[[Any], str] = lambda drive_root: ""
 _outward_sanitizer: Callable[[str], str] = _default_outward_sanitize
 _redactor: Callable[[str], str] = _default_redact
+_self_reference_invariant: str = ""
+_self_reference_violation: Callable[[str], bool] = lambda text: False
 
 
 def configure(
@@ -74,11 +76,14 @@ def configure(
     voice_card_loader: Optional[Callable[[Any], str]] = None,
     outward_sanitizer: Optional[Callable[[str], str]] = None,
     redactor: Optional[Callable[[str], str]] = None,
+    self_reference_invariant: Optional[str] = None,
+    self_reference_violation: Optional[Callable[[str], bool]] = None,
 ) -> None:
     """Install host-agent integrations. Call once at startup; every argument
     is optional and unset arguments keep their current value."""
     global _agent_name, _name_terms, _state_loader
     global _voice_card_loader, _outward_sanitizer, _redactor
+    global _self_reference_invariant, _self_reference_violation
     if agent_name is not None:
         _agent_name = str(agent_name)
     if name_terms is not None:
@@ -91,6 +96,10 @@ def configure(
         _outward_sanitizer = outward_sanitizer
     if redactor is not None:
         _redactor = redactor
+    if self_reference_invariant is not None:
+        _self_reference_invariant = str(self_reference_invariant)
+    if self_reference_violation is not None:
+        _self_reference_violation = self_reference_violation
 
 
 def agent_name() -> str:
@@ -131,3 +140,26 @@ def redact(text: str) -> str:
         return str(_redactor(str(text or "")))
     except Exception:
         return _default_redact(text)
+
+
+def self_reference_invariant() -> str:
+    """A rule about how the agent must refer to itself, appended *after* the
+    voice card so a data-driven card override cannot weaken it.
+
+    Empty by default. A gendered language marks self-reference on verbs and
+    adjectives, so an agent whose persona has a fixed grammatical gender needs
+    the rule on every surface that writes outward text — upstream a group reply
+    spoke about the agent in the wrong gender because only the composer carried
+    the rule and the light decider's own draft did not (2026-08-06)."""
+    return _self_reference_invariant
+
+
+def violates_self_reference(text: str) -> bool:
+    """True when outward text breaks that rule. Default: never.
+
+    A violation is answered with regeneration, never word substitution, so
+    quoted speech and talk about other people stay intact."""
+    try:
+        return bool(_self_reference_violation(str(text or "")))
+    except Exception:
+        return False

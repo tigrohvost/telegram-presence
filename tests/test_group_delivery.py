@@ -1,6 +1,7 @@
 """Schema-upgrade and natural-key regressions for the group-action outbox."""
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from telegram_presence.group_delivery import GroupActionOutbox
@@ -129,3 +130,35 @@ def test_legacy_migration_preserves_distinct_standalone_posts(tmp_path):
         assert connection.execute(
             "SELECT COUNT(*) FROM group_actions WHERE status='superseded'"
         ).fetchone()[0] == 0
+
+
+def test_a_delivered_reply_is_recorded_as_the_agents_own_utterance(tmp_path):
+    """A reply sent through the outbox directly — a host tool posting into the
+    group — used to leave no record anywhere, so the agent's side of those
+    conversations never reached the host's memory layer."""
+    from types import SimpleNamespace
+
+    box = GroupActionOutbox(tmp_path)
+    action = box.enqueue("@examplechat", 500, "reply", "мой ответ")
+    box.deliver(action.action_id, lambda *_args: SimpleNamespace(message_id=501))
+
+    rows = [json.loads(line) for line in
+            (tmp_path / "state" / "telegram_engage_actions.jsonl").read_text(
+                encoding="utf-8").splitlines()]
+    sent = [r for r in rows if r.get("action") == "reply_sent"]
+    assert len(sent) == 1
+    assert sent[0]["chat"] == "@examplechat"
+    assert sent[0]["message_id"] == 500
+    assert sent[0]["text"] == "мой ответ"
+    assert sent[0]["via"] == "tool"
+
+
+def test_a_delivered_reaction_is_not_recorded_as_an_utterance(tmp_path):
+    from types import SimpleNamespace
+
+    box = GroupActionOutbox(tmp_path)
+    action = box.enqueue("@examplechat", 500, "react", "👍")
+    box.deliver(action.action_id, lambda *_args: SimpleNamespace(message_id=500))
+
+    log_path = tmp_path / "state" / "telegram_engage_actions.jsonl"
+    assert not log_path.exists() or "reply_sent" not in log_path.read_text(encoding="utf-8")

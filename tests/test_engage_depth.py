@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 
+from telegram_presence import hooks
 from telegram_presence import engage as te
 
 
@@ -183,3 +184,41 @@ def test_cycle_writes_decision_log(tmp_path):
     assert row["raw"][0]["want"] == "no"
     assert row["raw"][0]["action"] == "ignore"
     assert row["final"] == []
+
+
+# --- injectable self-reference invariant ---
+
+def _masculine(text: str) -> bool:
+    """Stand-in for a host detector: upstream this reads Russian verb endings.
+
+    Word-anchored on purpose — a substring test would read the feminine
+    «я сделала» as a violation, since it contains the masculine form.
+    """
+    import re
+    return bool(re.search(r"\bя сделал\b", str(text or "")))
+
+
+def test_a_violating_light_draft_is_routed_to_the_composer():
+    """Regression (upstream 2026-08-06): a group reply spoke about the agent in
+    the wrong grammatical gender. Only the composer carried the rule; the light
+    decider's own draft, which reaches the chat directly, did not."""
+    hooks.configure(self_reference_violation=_masculine)
+    plans = [te.ActionPlan(1, "reply", text="я сделал это")]
+    out, trace = te.apply_depth_policy(plans, cand_by_id={1: _cand(1, "hi?")},
+                                       addressed_ids={1})
+    assert out[0].action == "delegate"
+    assert trace[0]["why"] == "self_reference_violation"
+
+
+def test_a_violating_draft_is_held_rather_than_sent():
+    hooks.configure(self_reference_violation=_masculine)
+    plans = [te.ActionPlan(1, "reply", text="я сделал это")]
+    out, deferred = te.validate_actions(plans, addressed_ids={1}, return_deferred=True)
+    assert out == []
+    assert deferred == {1}
+
+
+def test_a_clean_draft_still_passes_with_a_detector_installed():
+    hooks.configure(self_reference_violation=_masculine)
+    plans = [te.ActionPlan(1, "reply", text="я сделала это")]
+    assert [p.text for p in te.validate_actions(plans, addressed_ids={1})] == ["я сделала это"]

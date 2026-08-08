@@ -148,6 +148,8 @@ hooks.configure(
     name_terms=("rain", "рейн"),          # термы детекции адресации
     state_loader=load_my_state,            # () -> dict
     voice_card_loader=my_voice_card,       # (drive_root) -> str персоны
+    self_reference_invariant="",           # правило, добавляемое после карточки
+    self_reference_violation=None,         # (str) -> bool, включает регенерацию
 )
 
 result = run_telegram_engage_cycle(

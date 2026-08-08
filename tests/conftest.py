@@ -11,5 +11,11 @@ from telegram_presence import hooks
 
 @pytest.fixture(autouse=True)
 def _rain_persona():
-    hooks.configure(agent_name="Rain")
+    # Hooks are process-global: reset the injectable self-reference rule too,
+    # so a test that installs one cannot leak it into the rest of the suite.
+    hooks.configure(
+        agent_name="Rain",
+        self_reference_invariant="",
+        self_reference_violation=lambda text: False,
+    )
     yield

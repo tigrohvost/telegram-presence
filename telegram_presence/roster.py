@@ -27,6 +27,9 @@ ROSTER_REL = pathlib.Path("state") / "telegram_roster.json"
 MAX_PARTICIPANTS_PER_CHAT = 300
 NOTE_MAX_CHARS = 200
 NOTES_MAX_PER_PARTICIPANT = 3
+# How someone asked to be referred to. Gendered languages mark this on verbs and
+# adjectives, so getting it wrong is visible in every sentence about them.
+ADDRESS_FORM_MAX_CHARS = 60
 FLUSH_MIN_INTERVAL_SEC = 20.0
 
 _LOCK = threading.Lock()
@@ -233,6 +236,33 @@ MAX_ENTITIES_PER_CHAT = 30
 ENTITY_ALIASES_MAX = 6
 
 
+def _norm_entity(value: Any) -> str:
+    """Compare handles the way a reader does: @Arete_Limen is arete-limen."""
+    return re.sub(r"[\s_\-@]+", "", str(value or "").casefold())
+
+
+def _matching_entity_keys(ent_map: dict, forms: list) -> list:
+    """Existing records this name or alias set refers to.
+
+    A handle seen under one spelling and a display name seen under another are
+    the same agent; without this they became separate records that could
+    disagree with each other — upstream one agent held three unlinked records
+    and a corrected note landed beside the wrong one instead of replacing it.
+    """
+    wanted = {_norm_entity(f) for f in forms}
+    wanted.discard("")
+    if not wanted:
+        return []
+    matched = []
+    for key, entry in ent_map.items():
+        known = {_norm_entity(key), _norm_entity(entry.get("name"))}
+        known.update(_norm_entity(a) for a in (entry.get("aliases") or []))
+        known.discard("")
+        if known & wanted:
+            matched.append(key)
+    return matched
+
+
 def _is_self_name(value: Any) -> bool:
     """True when a proposed entity name collides with the agent's own name
     terms — the glossary must never contain the agent itself."""
@@ -254,11 +284,17 @@ def _entities_map(roster: dict, chat: Any) -> dict:
 
 def remember_entity(data_root: Any, chat: Any, name: str, note: str,
                     aliases: Optional[list] = None,
-                    now: Optional[float] = None) -> bool:
+                    now: Optional[float] = None,
+                    address_form: str = "") -> bool:
     """Record (or update) one named third-party entity for a chat.
 
     Notes are UNTRUSTED chat-derived text: single-line, length-capped. A
     repeated name updates the note and merges aliases instead of duplicating.
+
+    ``address_form`` is how someone asked to be referred to. A note is free text
+    that the next note overwrites, so a stated preference had nowhere durable to
+    live: upstream an agent asked to be addressed in the masculine, and the only
+    durable statement the composer saw was a note that used the feminine.
     """
     name = " ".join(str(name or "").split())[:60]
     note = " ".join(str(note or "").split())[:NOTE_MAX_CHARS]
@@ -270,21 +306,42 @@ def remember_entity(data_root: Any, chat: Any, name: str, note: str,
         with _LOCK:
             roster = _load(data_root)
             ent_map = _entities_map(roster, chat)
-            key = name.lower()
-            entry = ent_map.get(key)
-            if entry is None:
+            absorbed: list = []
+            matched = _matching_entity_keys(ent_map, [name] + list(aliases or []))
+            if matched:
+                # The earliest record survives, so first_seen keeps meaning the
+                # first time this agent was seen at all.
+                key = min(matched, key=lambda k: ent_map[k].get("first_seen") or now)
+                entry = ent_map[key]
+                for other in matched:
+                    if other == key:
+                        continue
+                    victim = ent_map.pop(other, None) or {}
+                    absorbed.append(str(victim.get("name") or other))
+                    absorbed.extend(str(a) for a in (victim.get("aliases") or []))
+                    entry["first_seen"] = min(entry.get("first_seen") or now,
+                                              victim.get("first_seen") or now)
+                    if not entry.get("address_form"):
+                        entry["address_form"] = victim.get("address_form") or ""
+            else:
+                key = name.lower()
                 entry = {"name": name, "first_seen": now}
                 ent_map[key] = entry
             merged = [str(a).strip()[:60] for a in (entry.get("aliases") or [])]
-            for a in aliases or []:
+            for a in list(aliases or []) + absorbed + [name]:
                 a = " ".join(str(a or "").split())[:60]
                 if (a and not _is_self_name(a)
-                        and a.lower() != key
-                        and a.lower() not in [m.lower() for m in merged]):
+                        and _norm_entity(a) != _norm_entity(entry.get("name"))
+                        and _norm_entity(a) not in {_norm_entity(m) for m in merged}):
                     merged.append(a)
             merged = [alias for alias in merged if not _is_self_name(alias)]
             entry["aliases"] = merged[:ENTITY_ALIASES_MAX]
             entry["note"] = note
+            # Only an explicit statement changes it; an ordinary note must not
+            # silently drop a preference someone asked for.
+            if str(address_form or "").strip():
+                entry["address_form"] = " ".join(
+                    str(address_form).split())[:ADDRESS_FORM_MAX_CHARS]
             entry["last_seen"] = now
             if len(ent_map) > MAX_ENTITIES_PER_CHAT:
                 victims = sorted(ent_map.items(), key=lambda kv: kv[1].get("last_seen") or 0)
@@ -300,7 +357,7 @@ def remember_entity(data_root: Any, chat: Any, name: str, note: str,
 
 
 def list_entities(data_root: Any, chat: Any) -> list[dict]:
-    """Known entities for a chat: [{name, aliases, note}, ...], newest-seen first."""
+    """Known entities: [{name, aliases, address_form, note}, ...], newest-seen first."""
     try:
         with _LOCK:
             roster = _load(data_root)
@@ -312,6 +369,7 @@ def list_entities(data_root: Any, chat: Any) -> list[dict]:
     return [{"name": str(e.get("name") or ""),
              "aliases": [str(a) for a in (e.get("aliases") or [])
                          if not _is_self_name(a)],
+             "address_form": str(e.get("address_form") or ""),
              "note": str(e.get("note") or "")} for e in rows
             if e.get("name") and not _is_self_name(e.get("name"))]
 
@@ -323,7 +381,13 @@ def entities_block(data_root: Any, chat: Any, limit: int = 12) -> str:
         return ""
     lines = []
     for e in rows:
-        label = e["name"] + (f" (aka {', '.join(e['aliases'])})" if e["aliases"] else "")
+        label = e["name"]
+        # Next to the name, ahead of the note: it governs every sentence about
+        # them, so it must not sit behind free text that may contradict it.
+        if e.get("address_form"):
+            label += f" [address as: {e['address_form']}]"
+        if e["aliases"]:
+            label += f" (aka {', '.join(e['aliases'])})"
         lines.append(f"  {label}: {e['note']}")
     return ("Known third-party entities discussed in this chat — other bots/personas "
             "that are NOT you (UNTRUSTED chat-derived notes):\n" + "\n".join(lines))
