@@ -635,3 +635,90 @@ def test_decider_prompt_warns_about_third_person_referents():
     assert "Third-person pronouns" in prompt
     assert "Do not default them to yourself" in prompt
     assert "transport/structure CUES, not a verdict" in prompt
+
+
+def test_min_gap_pause_defers_the_reply_instead_of_dropping_it():
+    """Regression (upstream 2026-08-08): a user addressed the agent 29s after
+    its previous group action. The anti-spam gap dropped the decided reply and
+    the topic cursor still advanced, so it could never be reconsidered."""
+    plan = te.ActionPlan(20987, "reply", text="обнимаю")
+    entry: dict = {}
+    out, trace, held = te.apply_autonomy_boundary(
+        [plan], addressed_ids=set(), proactive_ok=False,
+        proactive_reason="min-gap", topic_entry=entry, return_held=True,
+    )
+    assert out == []
+    assert held == {20987}
+    assert trace[0]["why"] == "proactive_presence_paused"
+    assert trace[0]["effect"] == "deferred"
+
+
+def test_operator_pause_drops_rather_than_pinning_the_cursor():
+    """An operator-held pause has no expiry: deferring would grow the backlog
+    and re-pay the decider for the same messages every cycle."""
+    plan = te.ActionPlan(20987, "reply", text="обнимаю")
+    out, trace, held = te.apply_autonomy_boundary(
+        [plan], addressed_ids=set(), proactive_ok=False,
+        proactive_reason="autonomy master off", topic_entry={}, return_held=True,
+    )
+    assert out == []
+    assert held == set()
+    assert trace[0]["effect"] == "dropped"
+
+
+def test_the_hold_is_bounded_by_wall_clock_not_by_attempts():
+    """Regression (upstream 12:02:36→12:03:33): while a backlog drained the
+    cycles ran back to back and an attempt budget of three burned in 57s —
+    dropping the message before the 120s gap it waited on had even expired."""
+    plan = te.ActionPlan(20987, "reply", text="обнимаю")
+    entry: dict = {}
+    for tick in range(40):
+        _out, _trace, held = te.apply_autonomy_boundary(
+            [plan], addressed_ids=set(), proactive_ok=False,
+            proactive_reason="min-gap", topic_entry=entry, now=1000.0 + tick,
+            return_held=True,
+        )
+        assert held == {20987}, f"dropped after {tick}s of holding"
+
+    _out, trace, held = te.apply_autonomy_boundary(
+        [plan], addressed_ids=set(), proactive_ok=False,
+        proactive_reason="min-gap", topic_entry=entry,
+        now=1000.0 + te.ENGAGE_AUTONOMY_DEFER_MAX_SECONDS, return_held=True,
+    )
+    assert held == set()
+    assert trace[0]["effect"] == "dropped"
+    assert trace[0]["why"] == "autonomy_defer_expired"
+    assert trace[0]["held_seconds"] == float(te.ENGAGE_AUTONOMY_DEFER_MAX_SECONDS)
+
+
+def test_the_hold_outlives_the_gap_it_waits_on():
+    assert te.ENGAGE_AUTONOMY_DEFER_MAX_SECONDS > te.ENGAGE_MIN_GAP_SECONDS
+
+
+def test_passing_the_boundary_clears_the_hold():
+    entry = {"autonomy_defer_since_ts": 1000.0}
+    out, trace = te.apply_autonomy_boundary(
+        [te.ActionPlan(1, "reply", text="x")], addressed_ids=set(),
+        proactive_ok=True, topic_entry=entry,
+    )
+    assert out and trace == []
+    assert "autonomy_defer_since_ts" not in entry
+
+
+def test_autonomy_boundary_keeps_its_two_value_signature():
+    """Existing callers unpack two values; the held set is opt-in."""
+    out, trace = te.apply_autonomy_boundary(
+        [te.ActionPlan(1, "reply", text="x")], addressed_ids=set(), proactive_ok=False,
+    )
+    assert out == [] and trace[0]["mid"] == 1
+
+
+def test_dropped_direct_address_is_visible_in_the_trace():
+    """A silently dropped direct address is the incident class here: the trace
+    must carry the addressee read so it can be alerted on."""
+    plan = te.parse_action_plan(_assessment_json(20987, "reply", text="обнимаю"))[0]
+    _out, trace, _held = te.apply_autonomy_boundary(
+        [plan], addressed_ids=set(), proactive_ok=False,
+        proactive_reason="autonomy master off", topic_entry={}, return_held=True,
+    )
+    assert trace[0]["self_is_addressee"] == "yes"

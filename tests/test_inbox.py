@@ -448,3 +448,79 @@ def test_allowed_chats_empty_when_unconfigured(monkeypatch):
     monkeypatch.setattr(hooks, "_state_loader", lambda: {})
     assert tgi.allowed_chats() == []
     assert tgi.allowed_chat() == ""
+
+
+def _last_spool_row(root) -> dict:
+    lines = (root / "state" / "telegram_group_inbox.jsonl").read_text(
+        encoding="utf-8").splitlines()
+    return json.loads(lines[-1])
+
+
+def test_own_message_registry_survives_a_fresh_process(tmp_path):
+    """Regression (upstream 2026-08-08): the registry of the agent's own group
+    messages lived only in memory, so a restart erased its authorship and a
+    reply to its own message arrived as a bare-name cue instead of a reply."""
+    GroupInbox(tmp_path).remember_own_message("@examplechat", 20984)
+
+    fresh = GroupInbox(tmp_path)
+    assert fresh.add_message(
+        chat="@examplechat", message_id=20987, sender_id=401773235,
+        text="Рейн! Обниматься го!", reply_to_msg_id=20984, self_id=99,
+    ) is not None
+    assert "reply_to_me" in _last_spool_row(tmp_path)["matched_terms"]
+
+
+def test_own_message_registry_is_bounded_on_disk(tmp_path):
+    from telegram_presence.inbox import MAX_OWN_IDS
+
+    inbox = GroupInbox(tmp_path)
+    for message_id in range(1, MAX_OWN_IDS + 51):
+        inbox.remember_own_message("@examplechat", message_id)
+
+    reloaded = GroupInbox(tmp_path)
+    reloaded.add_message(chat="@examplechat", message_id=90001, sender_id=7,
+                         text="самое старое уже забыто", reply_to_msg_id=1,
+                         self_id=99)
+    assert "reply_to_me" not in _last_spool_row(tmp_path)["matched_terms"]
+
+    reloaded.add_message(chat="@examplechat", message_id=90002, sender_id=7,
+                         text="а свежее помнится", reply_to_msg_id=MAX_OWN_IDS + 50,
+                         self_id=99)
+    assert "reply_to_me" in _last_spool_row(tmp_path)["matched_terms"]
+
+
+def test_delivered_group_reply_registers_its_own_message_id(tmp_path):
+    """The send path is what proves authorship. Relying on the Telethon
+    outgoing event left the registry empty upstream: across 5.6k spooled rows
+    not one message in the busy chat was ever scored reply_to_me."""
+    from types import SimpleNamespace
+
+    from telegram_presence.group_delivery import GroupActionOutbox
+
+    box = GroupActionOutbox(tmp_path)
+    action = box.enqueue("@examplechat", 20983, "reply", "привет")
+    box.deliver(action.action_id, lambda *_args: SimpleNamespace(message_id=20984))
+
+    assert GroupInbox(tmp_path).add_message(
+        chat="@examplechat", message_id=20987, sender_id=401773235,
+        text="Рейн! Обниматься го!", reply_to_msg_id=20984, self_id=99,
+    ) is not None
+    assert "reply_to_me" in _last_spool_row(tmp_path)["matched_terms"]
+
+
+def test_a_reaction_ack_never_claims_someone_elses_message(tmp_path):
+    """A reaction ack carries the id of the message it reacted TO. Registering
+    it would hand a stranger's message the pause-bypassing demand cue."""
+    from types import SimpleNamespace
+
+    from telegram_presence.group_delivery import GroupActionOutbox
+
+    box = GroupActionOutbox(tmp_path)
+    action = box.enqueue("@examplechat", 20983, "react", "👍")
+    box.deliver(action.action_id, lambda *_args: SimpleNamespace(message_id=20983))
+
+    assert GroupInbox(tmp_path).add_message(
+        chat="@examplechat", message_id=20990, sender_id=7,
+        text="а это уже чужая ветка", reply_to_msg_id=20983, self_id=99,
+    ) is not None
+    assert "reply_to_me" not in _last_spool_row(tmp_path)["matched_terms"]

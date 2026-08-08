@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 SPOOL_REL = Path("state") / "telegram_group_inbox.jsonl"
 RECEIPT_REL = Path("state") / "telegram_addressed_mentions_monitor.json"
 SPOOL_SEQ_REL = Path("state") / "telegram_group_inbox.seq"
+OWN_IDS_REL = Path("state") / "telegram_group_own_ids.json"
 MAX_SPOOL_BYTES = 1_000_000
 MAX_SPOOL_RETAIN_ROWS = 500
 MAX_SNIPPET_CHARS = 500
@@ -219,11 +220,65 @@ class GroupInbox:
         self._seen: set[tuple[str, int]] = set()
         self._seen_order: deque[tuple[str, int]] = deque(maxlen=MAX_SEEN_IDS)
         self._own_ids: deque[tuple[str, int]] = deque(maxlen=MAX_OWN_IDS)
+        self._own_ids_path = self._root / OWN_IDS_REL
         self._load_seen_from_spool()
+        self._load_own_ids()
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    def _load_own_ids(self) -> None:
+        """The agent's authorship of its own group messages must outlive the process.
+
+        A reply to the agent is a hard demand cue that may bypass a paused
+        proactive lane. While this registry lived only in memory, every restart
+        demoted those replies to bare-name mentions — and upstream it was never
+        populated at all: across 5.6k spooled rows not one message in the busy
+        chat was ever scored ``reply_to_me`` (2026-08-08).
+        """
+        try:
+            rows = json.loads(self._own_ids_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError):
+            log.debug("telegram_presence.inbox: failed to restore own-message ids",
+                      exc_info=True)
+            return
+        if not isinstance(rows, list):
+            return
+        for row in rows[-MAX_OWN_IDS:]:
+            if not isinstance(row, (list, tuple)) or len(row) != 2:
+                continue
+            chat_key = _chat_key(row[0])
+            try:
+                message_id = int(row[1])
+            except (TypeError, ValueError):
+                continue
+            if chat_key and message_id > 0:
+                self._own_ids.append((chat_key, message_id))
+
+    def _persist_own_ids(self) -> None:
+        """Best effort: losing this file costs a demand cue, never a message."""
+        try:
+            self._own_ids_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._own_ids_path.with_name(self._own_ids_path.name + ".tmp")
+            tmp.write_text(
+                json.dumps([[chat, mid] for chat, mid in self._own_ids]),
+                encoding="utf-8",
+            )
+            os.replace(tmp, self._own_ids_path)
+        except OSError:
+            log.debug("telegram_presence.inbox: failed to persist own-message ids",
+                      exc_info=True)
 
     def remember_own_message(self, chat: Any, message_id: int) -> None:
         with self._lock:
-            self._own_ids.append((_chat_key(chat), int(message_id)))
+            key = (_chat_key(chat), int(message_id))
+            if key in self._own_ids:
+                return
+            self._own_ids.append(key)
+            self._persist_own_ids()
 
     def add_message(self, *, chat: str, message_id: int, sender_id: Optional[int],
                     text: str, reply_to_msg_id: Optional[int], self_id: Optional[int],
@@ -703,3 +758,15 @@ def get_inbox(drive_root: Any = None) -> Optional[GroupInbox]:
         if _INBOX is None and drive_root is not None:
             _INBOX = GroupInbox(drive_root)
         return _INBOX
+
+
+def remember_own_message(drive_root: Any, chat: Any, message_id: int) -> None:
+    """Register a message as the agent's own for whichever inbox owns this root.
+
+    Routes through the live singleton when it serves the same drive so the
+    running process learns the id in memory too, not only on disk.
+    """
+    inbox = get_inbox()
+    if inbox is None or inbox.root != Path(drive_root):
+        inbox = GroupInbox(drive_root)
+    inbox.remember_own_message(chat, message_id)

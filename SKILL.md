@@ -102,6 +102,21 @@ currently reconcile delayed ACKs into its action log and caps.
 
 - **Silence is a valid answer.** The decider must emit `want: yes/no` per
   message; `want=no` drops the reply. Never "fix" this by forcing replies.
+- **A pause that expires must defer, not drop.** The anti-spam min-gap holds an
+  outward action and keeps the topic cursor where it is, so the message is
+  offered again once the gap lifts. Dropping it while the cursor advanced lost a
+  direct address for good upstream (2026-08-08: a user addressed the agent 29s
+  after its previous reply). Bound the hold in **wall-clock**, never in attempts
+  — while a backlog drains the cycles run back to back, and an attempt budget of
+  three burned in 57 seconds, before the 120-second gap it waited on had even
+  expired. An operator-held pause has no expiry and still drops.
+- **Authorship comes from the send path.** `remember_own_message` must be fed
+  when a reply is acked, and the registry must be persisted: a reply to the
+  agent's own message is a hard demand cue that bypasses a paused proactive
+  lane, and an in-memory-only registry fed from a transport event silently never
+  populated upstream — across 5.6k spooled rows not one message in the busy chat
+  was ever scored `reply_to_me`. Reaction acks carry the id of the message
+  reacted *to*; never register those as the agent's own.
 - **The social read is perception, not permission.** `addressed_to`,
   `referent`, `self_is_addressee`, `self_is_referent` are the model's
   first-class judgment; policy layers only *observe* them (trace rows in the

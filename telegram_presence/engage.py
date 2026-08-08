@@ -39,6 +39,13 @@ ENGAGE_DECIDER_CANDIDATES_PER_CALL = 8
 ENGAGE_TOPIC_INVALID_MAX_ATTEMPTS = 3
 ENGAGE_WAIT_MAX_ATTEMPTS = 3
 ENGAGE_MIN_GAP_SECONDS = 120           # min gap between outward actions (anti-spam)
+# A min-gap pause holds an outward action for reconsideration instead of
+# discarding it; this bounds the hold in wall-clock so a topic cursor can never
+# be pinned. Must exceed ENGAGE_MIN_GAP_SECONDS: an attempt budget looked
+# equivalent and dropped messages within seconds while a backlog drained.
+ENGAGE_AUTONOMY_DEFER_MAX_SECONDS = 900
+# Pause reasons that lift on their own, so a held message is worth keeping.
+DEFERRABLE_PAUSE_REASONS = frozenset({"min-gap"})
 ENGAGE_REPLY_DAILY_CAP = 8
 ENGAGE_REACT_DAILY_CAP = 3
 # Addressed replies are demand-driven (people talking TO the agent): the old
@@ -854,28 +861,73 @@ def apply_referent_gate(plans: list[ActionPlan], *, cand_by_id: dict,
 
 
 def apply_autonomy_boundary(plans: list[ActionPlan], *, addressed_ids: set[int],
-                            proactive_ok: bool) -> tuple[list[ActionPlan], list[dict]]:
+                            proactive_ok: bool, proactive_reason: str = "",
+                            topic_entry: Optional[dict[str, Any]] = None,
+                            now: float = 0.0,
+                            return_held: bool = False) -> Any:
     """Honor the runtime autonomy switch after semantic role inference.
 
     This is an operator/runtime boundary, not an addressee heuristic: when
     proactive presence is paused, only strong Telegram demand cues may produce
     outward actions. Semantic perception is never used as a hidden permission
     bit and bare-name cues are not privileged.
+
+    A pause that expires by itself — the anti-spam min-gap — holds the message
+    for reconsideration instead of discarding it. Dropping also let the topic
+    cursor advance, so a direct address that landed inside the gap was lost for
+    good: upstream, a user addressed the agent 29s after its previous group
+    reply on 2026-08-08 and the answer never happened. An operator-held pause
+    has no expiry, so deferring there would grow an unbounded backlog and
+    re-pay the decider for the same messages every cycle — that case still
+    drops.
+
+    The hold is bounded in wall-clock, not in attempts. An attempt budget looked
+    equivalent and was not: while a backlog drains, cycles run back to back, so
+    three attempts burned in 57 seconds and dropped the message before the
+    120-second gap it was waiting on had even expired. Time is what the pause is
+    made of, so time is what bounds the wait.
     """
     if proactive_ok:
-        return list(plans), []
+        if isinstance(topic_entry, dict):
+            topic_entry.pop("autonomy_defer_since_ts", None)
+        return (list(plans), [], set()) if return_held else (list(plans), [])
+    deferrable = str(proactive_reason or "") in DEFERRABLE_PAUSE_REASONS
+    since = 0.0
+    if deferrable and isinstance(topic_entry, dict):
+        try:
+            since = float(topic_entry.get("autonomy_defer_since_ts") or 0.0)
+        except (TypeError, ValueError):
+            since = 0.0
+        if since <= 0.0:
+            since = float(now)
+        elif float(now) - since >= ENGAGE_AUTONOMY_DEFER_MAX_SECONDS:
+            deferrable = False
     out: list[ActionPlan] = []
     trace: list[dict] = []
+    held: set[int] = set()
     outward = {"reply", "delegate", "react", "notify_owner",
                "remember", "remember_entity"}
     for plan in plans:
         if plan.action in outward and plan.message_id not in addressed_ids:
-            trace.append({"mid": plan.message_id,
-                          "why": "proactive_presence_paused",
-                          "action": plan.action})
+            row = {"mid": plan.message_id,
+                   "why": "proactive_presence_paused",
+                   "action": plan.action,
+                   "effect": "deferred" if deferrable else "dropped",
+                   "self_is_addressee": plan.self_is_addressee}
+            if not deferrable and since:
+                row["why"] = "autonomy_defer_expired"
+                row["held_seconds"] = round(float(now) - since, 3)
+            trace.append(row)
+            if deferrable:
+                held.add(plan.message_id)
             continue
         out.append(plan)
-    return out, trace
+    if isinstance(topic_entry, dict):
+        if held:
+            topic_entry["autonomy_defer_since_ts"] = since
+        else:
+            topic_entry.pop("autonomy_defer_since_ts", None)
+    return (out, trace, held) if return_held else (out, trace)
 
 
 def expand_memory_side_effects(plans: list[ActionPlan]) -> list[ActionPlan]:
@@ -2054,11 +2106,18 @@ def _run_chat_pass(
             cand_by_id=cand_by_id,
             entity_hits=entity_hits,
         )
-        topic_plans, autonomy_trace = apply_autonomy_boundary(
+        topic_plans, autonomy_trace, autonomy_held = apply_autonomy_boundary(
             topic_plans,
             addressed_ids=topic_addressed_ids,
             proactive_ok=verdict.proactive_ok,
+            proactive_reason=verdict.proactive_reason,
+            topic_entry=entry,
+            now=now,
+            return_held=True,
         )
+        if autonomy_held:
+            held_message_ids.update(autonomy_held)
+            blocked_topic_keys.add(topic_key)
         topic_plans, topic_held, wait_trace = apply_wait_policy(
             topic_plans,
             topic_entry=entry,

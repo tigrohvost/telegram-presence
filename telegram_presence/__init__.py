@@ -20,6 +20,13 @@ legacy group-action databases upgrade in place before the current natural-key
 constraint is installed, and engage-cycle state persistence failures are
 reported to the scheduler instead of looking like a fully durable success.
 
+Since 0.3.2 a proactive pause that expires on its own (the anti-spam min-gap)
+holds the decided action for reconsideration instead of discarding it while the
+topic cursor moved past the message, and that hold is bounded in wall-clock
+rather than in attempts. Authorship of the agent's own group messages is
+recorded from the send path and persisted, so a reply to one of them is scored
+as a reply rather than a bare-name mention.
+
 Everything host-specific (LLM calls, Telegram I/O, persona, state store) is
 injected. Reusable outbound primitives add correlated envelopes and a durable,
 bounded-retry outbox without importing Rain or a Telegram SDK.
@@ -36,7 +43,7 @@ from telegram_presence.group_delivery import (
 from telegram_presence.outbox import DurableOutbox
 from telegram_presence.roster import entities_block, list_entities, remember_entity
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 __all__ = [
     "hooks",
     "run_telegram_engage_cycle",

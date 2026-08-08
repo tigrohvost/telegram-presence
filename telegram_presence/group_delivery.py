@@ -219,6 +219,27 @@ class GroupActionDeadLettered(RuntimeError):
         self.record = record
 
 
+def _remember_own_group_messages(drive_root: Any, chat: str,
+                                 message_ids: list[int]) -> None:
+    """Mark a delivered group message as the agent's own.
+
+    The send path is the only place authorship is certain. Upstream this was
+    owned by a Telethon outgoing-event hook that never populated the registry in
+    production, so a reply to the agent's own message reached the decider as a
+    bare-name cue and lost the pause exception reserved for direct address
+    (2026-08-08). Delivery must never fail over this write.
+    """
+    if not message_ids:
+        return
+    try:
+        from telegram_presence.inbox import remember_own_message
+
+        for message_id in message_ids:
+            remember_own_message(drive_root, chat, message_id)
+    except Exception:
+        log.debug("own group message registration failed", exc_info=True)
+
+
 class GroupActionOutbox:
     def __init__(
         self,
@@ -524,6 +545,8 @@ class GroupActionOutbox:
                 "last_error='', updated_at=? WHERE action_id=?",
                 (json.dumps(message_ids), self._now(), action_id),
             )
+        if current.action == "reply":
+            _remember_own_group_messages(self.drive_root, current.chat, message_ids)
         return ack
 
     @staticmethod
