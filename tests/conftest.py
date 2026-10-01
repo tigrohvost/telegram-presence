@@ -15,6 +15,10 @@ def _rain_persona():
     # so a test that installs one cannot leak it into the rest of the suite.
     hooks.configure(
         agent_name="Rain",
+        name_terms=hooks.DEFAULT_NAME_TERMS,
+        state_loader=lambda: {},
+        interlocutor_context_loader=lambda root, candidates: {},
+        self_context_loader=lambda *args, **kwargs: "",
         self_reference_invariant="",
         self_reference_violation=lambda text: False,
     )

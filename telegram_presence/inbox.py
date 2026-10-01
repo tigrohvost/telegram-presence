@@ -38,12 +38,13 @@ SPOOL_REL = Path("state") / "telegram_group_inbox.jsonl"
 RECEIPT_REL = Path("state") / "telegram_addressed_mentions_monitor.json"
 SPOOL_SEQ_REL = Path("state") / "telegram_group_inbox.seq"
 OWN_IDS_REL = Path("state") / "telegram_group_own_ids.json"
-MAX_SPOOL_BYTES = 1_000_000
-MAX_SPOOL_RETAIN_ROWS = 500
+MAX_SPOOL_BYTES = 6_000_000
+MAX_SPOOL_RETAIN_ROWS = 3000
 MAX_SNIPPET_CHARS = 500
 MAX_ADDRESSED_FULL_TEXT_CHARS = 4096
 MAX_SEEN_IDS = 2048
 MAX_OWN_IDS = 200
+RECOVERY_WINDOW_SEC = 24 * 3600
 
 DEFAULT_NAMES = ("rain", "rain_ouroboros", "рейн", "рэйн", "ouroboros", "ороборос")
 INFLECTED_ROOTS = ("рейн", "рэйн", "ороборос")
@@ -101,6 +102,46 @@ def matched_terms(text: str | None, names: tuple[str, ...] | None = None) -> lis
             found.append(label)
             seen.add(label.casefold())
     return found
+
+
+def reader_item_epoch(item: Any) -> Optional[float]:
+    """Message date from a history reader, independent of spool ingestion time."""
+    raw = str(item.get("date") or "").strip() if isinstance(item, dict) else ""
+    if not raw:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return parsed.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def drop_stale_reader_items(packet: Any, *, now: Optional[float] = None,
+                            max_age_seconds: float = RECOVERY_WINDOW_SEC) -> Any:
+    """Filter a host backfill packet before ingestion; unknown dates survive."""
+    if not isinstance(packet, dict):
+        return packet
+    if max_age_seconds <= 0:
+        raise ValueError("max_age_seconds must be positive")
+    cutoff = (time.time() if now is None else float(now)) - float(max_age_seconds)
+    dropped = 0
+    for key in ("matches", "recent"):
+        items = packet.get(key)
+        if not isinstance(items, list):
+            continue
+        kept = []
+        for item in items:
+            stamp = reader_item_epoch(item)
+            if stamp is not None and stamp < cutoff:
+                dropped += 1
+            else:
+                kept.append(item)
+        packet[key] = kept
+    if dropped:
+        packet["dropped_stale"] = dropped
+    return packet
 
 
 def sanitize_snippet(text: str | None, max_chars: int = MAX_SNIPPET_CHARS) -> str:
@@ -287,7 +328,10 @@ class GroupInbox:
                     addressed_hint: bool = False,
                     matched_terms_hint: Optional[list[Any]] = None,
                     full_text_complete: Optional[bool] = None,
-                    original_chars_hint: Optional[int] = None) -> bool:
+                    original_chars_hint: Optional[int] = None,
+                    image_present: bool = False, media_reference: Optional[dict] = None,
+                    document_metadata: Optional[dict] = None,
+                    forward_metadata: Optional[dict] = None) -> bool:
         """Spool one group message. Returns True when a row was written."""
         return self.ingest_message(
             chat=chat,
@@ -304,6 +348,8 @@ class GroupInbox:
             matched_terms_hint=matched_terms_hint,
             full_text_complete=full_text_complete,
             original_chars_hint=original_chars_hint,
+            image_present=image_present, media_reference=media_reference,
+            document_metadata=document_metadata, forward_metadata=forward_metadata,
         ).written
 
     def ingest_message(self, *, chat: str, message_id: int, sender_id: Optional[int],
@@ -315,7 +361,10 @@ class GroupInbox:
                        addressed_hint: bool = False,
                        matched_terms_hint: Optional[list[Any]] = None,
                        full_text_complete: Optional[bool] = None,
-                       original_chars_hint: Optional[int] = None) -> InboxAddResult:
+                       original_chars_hint: Optional[int] = None,
+                       image_present: bool = False, media_reference: Optional[dict] = None,
+                       document_metadata: Optional[dict] = None,
+                       forward_metadata: Optional[dict] = None) -> InboxAddResult:
         """Spool one message and expose whether a transport may ACK it.
 
         The seen-id cache is updated only after the jsonl row has been flushed
@@ -381,6 +430,15 @@ class GroupInbox:
                 "original_chars": original_chars,
                 "untrusted_external_text": True,
             }
+            from . import metadata
+            row.update({
+                "image_present": image_present is True,
+                "media_reference": metadata.scoped_media_reference(
+                    media_reference, chat=chat, message_id=mid, topic_id=topic_id,
+                    image_present=image_present),
+                "document_metadata": metadata.document_metadata(document_metadata),
+                "forward_metadata": metadata.forward_metadata(forward_metadata),
+            })
             if addressed and truncated:
                 # Progressive disclosure: the light decider sees only
                 # ``snippet``; the deep composer can recover the explicit

@@ -116,14 +116,14 @@ def test_notes_accumulate(tmp_path):
     assert "builds agents" in note and "prefers Russian" in note
 
 
-def test_notes_capped_at_three_evicts_oldest(tmp_path):
+def test_notes_keep_twelve_dated_observations_and_evict_oldest(tmp_path):
     roster.observe_message(tmp_path, "@chat", 42, "ash", None, now=100.0)
-    for i in range(1, 5):
+    for i in range(13):
         roster.set_note(tmp_path, "@chat", "ash", f"note-{i}", now=100.0 + i)
     note = roster.participant_note(tmp_path, "@chat", "ash")
-    assert "note-1" not in note
-    for i in (2, 3, 4):
-        assert f"note-{i}" in note
+    assert "note-0 (" not in note
+    for i in range(1, 13):
+        assert f"note-{i} (" in note
 
 
 def test_duplicate_note_ignored(tmp_path):

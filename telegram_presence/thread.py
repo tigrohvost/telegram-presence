@@ -2,19 +2,19 @@
 
 Builds a compact, chronological scene for every candidate from two
 ground-truth sources: the group inbox spool (other people's messages,
-sanitized snippets) and the engage action log (the agent's own sent replies,
-keyed by the message they answered).  A scene combines reply ancestry, the
-sender's side of the exchange, and nearby turns from other participants.  It
-does not pre-decide who is being addressed; reply/mention/name data remains
-evidence for the semantic decider.  Pure functions, no I/O, never raise;
-group text stays untrusted evidence.
+sanitized snippets) and the engage action log (Rain's own sent replies, keyed
+by the message they answered).  A scene combines reply ancestry, the sender's
+side of the exchange, and nearby turns from other participants.  It does not
+pre-decide who is being addressed; reply/mention/name data remains evidence
+for the semantic decider.  Pure functions, no I/O, never raise; group text
+stays untrusted evidence.
 """
 from __future__ import annotations
 
 import logging
 from typing import Any, Optional
-
 from .hooks import agent_name
+from telegram_presence.group_events import chat_key, positive_id, sent_reply_rows
 
 log = logging.getLogger(__name__)
 
@@ -63,10 +63,10 @@ def _index_spool(spool_rows: Any) -> tuple[dict[int, dict], dict[int, list[dict]
 
 
 def _own_by_target(own_replies: Any) -> dict[int, dict]:
-    """The agent's sent replies keyed by the message_id they answered."""
+    """Rain's sent replies keyed by the message_id they answered."""
     out: dict[int, dict] = {}
     for row in own_replies or []:
-        if not isinstance(row, dict) or row.get("action") not in (None, "reply"):
+        if not isinstance(row, dict) or row.get("action") not in (None, "reply", "reply_sent"):
             continue
         target = _safe_int(row.get("message_id"))
         if target is None or not str(row.get("text") or "").strip():
@@ -100,6 +100,8 @@ def _collect_rows(by_id: dict[int, dict], by_sender: dict[int, list[dict]],
     while cursor is not None and depth < CHAIN_DEPTH_CAP:
         parent_mid = _safe_int(cursor.get("reply_to_msg_id"))
         cursor = by_id.get(parent_mid) if parent_mid is not None else None
+        if cursor is not None and not _is_before_candidate(cursor, candidate):
+            break
         if cursor is not None:
             ancestry[_safe_int(cursor.get("message_id"))] = cursor  # type: ignore[index]
         depth += 1
@@ -141,7 +143,6 @@ def _collect_rows(by_id: dict[int, dict], by_sender: dict[int, list[dict]],
 
 def _render(rows: list[dict], own_by_target: dict[int, dict],
             max_chars: int) -> str:
-    self_label = agent_name()
     entries: list[tuple[str, str]] = []
     for row in rows:
         mid = _safe_int(row.get("message_id"))
@@ -157,19 +158,23 @@ def _render(rows: list[dict], own_by_target: dict[int, dict],
         terms = {str(term).lower() for term in (row.get("matched_terms") or [])}
         parent_mid = _safe_int(row.get("reply_to_msg_id"))
         if "reply_to_me" in terms:
-            metadata.append(f"reply_to={self_label}")
+            metadata.append(f"reply_to={agent_name()}")
         elif parent_mid is not None:
             metadata.append(f"reply_to_mid={parent_mid}")
+        if row.get("_self_message"):
+            metadata = [f"self={agent_name()}", f"mid={mid}"]
+            if parent_mid:
+                metadata.append(f"reply_to_mid={parent_mid}")
         entries.append(("[" + " ".join(metadata) + "]: ", str(row.get("snippet") or "")))
         own = own_by_target.get(mid or -1)
         if own is not None:
-            entries.append((f"[self={self_label} reply_to_mid={mid}]: ",
+            entries.append((f"[self={agent_name()} reply_to_mid={mid}]: ",
                             str(own.get("text") or "")))
     if not entries:
         return ""
 
     # Preserve structural units under the character budget. Dropping the
-    # oldest rendered line used to erase reply roots (or leave a dangling own
+    # oldest rendered line used to erase reply roots (or leave a dangling Rain
     # reply); clipping every unit keeps the interaction graph intact.
     overhead = sum(len(prefix) for prefix, _text in entries) + len(entries) - 1
     text_cap = max(1, min(
@@ -189,6 +194,30 @@ def _thread_text(spool_rows: Any, own_replies: Any, candidate: Any,
                  max_turns: int, max_chars: int) -> str:
     try:
         topic_id = _safe_int(getattr(candidate, "topic_id", None))
+        spool_rows = [dict(r, _self_message=False) for r in (spool_rows or []) if isinstance(r, dict)]
+        # The same message id exists in many Telegram chats. Resolve the chat
+        # before indexing by id, and abstain when legacy input is ambiguous.
+        want = chat_key(getattr(candidate, "chat", ""))
+        if not want:
+            matches = {chat_key(r.get("chat")) for r in spool_rows
+                       if r.get("message_id") == getattr(candidate, "message_id", None)}
+            matches.discard("")
+            if not matches:
+                matches = {chat_key(r.get("chat")) for r in spool_rows}
+                matches.discard("")
+            if len(matches) > 1:
+                return ""
+            # Backward compatibility for a wholly anonymous, single-scene
+            # input. It is never mixed with any named chat.
+            want = next(iter(matches), "")
+        spool_rows = [r for r in spool_rows if chat_key(r.get("chat")) == want]
+        own_replies = [r for r in sent_reply_rows(own_replies)
+                       if chat_key(r.get("chat")) == want and _is_before_candidate(r, candidate)]
+        parents = {r.get("message_id"): r for r in spool_rows}
+        own_replies = [dict(r, **({"topic_id": parents[r["message_id"]]["topic_id"]}
+                                if "topic_id" not in r and r.get("message_id") in parents
+                                and "topic_id" in parents[r["message_id"]] else {}))
+                       for r in own_replies]
         all_rows = [
             row for row in list(spool_rows or []) + list(own_replies or [])
             if isinstance(row, dict)
@@ -216,12 +245,29 @@ def _thread_text(spool_rows: Any, own_replies: Any, candidate: Any,
         topic_own = [
             row for row in (own_replies or [])
             if isinstance(row, dict) and _in_topic(row)
+            and (row.get("action") != "reply_sent" or "topic_id" in row)
         ]
+        anchored = []
+        for own in topic_own:
+            ids = [i for value in (own.get("telegram_message_ids") or [])
+                   if (i := positive_id(value)) is not None]
+            if not ids:
+                anchored.append(own)  # legacy observation with no transport id
+                continue
+            # A real sent id joins reply ancestry (including standalone posts).
+            # Each multipart id remains an anchor; only the last carries text.
+            for index, mid in enumerate(ids):
+                topic_spool.append({
+                    "message_id": mid, "chat": own["chat"], "ts": own.get("ts"),
+                    "topic_id": own.get("topic_id"), "_self_message": True,
+                    "reply_to_msg_id": own.get("message_id") or None,
+                    "snippet": own["text"] if index == len(ids) - 1 else "[part of the delivered reply]",
+                })
         by_id, by_sender = _index_spool(topic_spool)
         rows = _collect_rows(by_id, by_sender, candidate, max_turns)
         if not rows:
             return ""
-        return _render(rows, _own_by_target(topic_own), max_chars)
+        return _render(rows, _own_by_target(anchored), max_chars)
     except Exception:
         log.debug("telegram_thread: build failed", exc_info=True)
         return ""
@@ -248,5 +294,5 @@ def build_threads(spool_rows: Any, own_replies: Any, candidates: Any, *,
 def thread_for_delegate(spool_rows: Any, own_replies: Any, candidate: Any, *,
                         max_turns: int = DELEGATE_MAX_TURNS,
                         max_chars: int = DELEGATE_MAX_CHARS) -> str:
-    """Deeper scene context for the delegate composer."""
+    """Deeper thread context for the delegate composer."""
     return _thread_text(spool_rows, own_replies, candidate, max_turns, max_chars)

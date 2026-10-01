@@ -37,14 +37,21 @@ on the composer, the light draft and the draft fallback by regeneration or by
 holding the message. A reply delivered through the outbox directly is recorded
 in the action log as `reply_sent`.
 
+0.5.0 syncs Rain 4.15.59: explicit composer abstention, scoped attachment and
+forward provenance, bounded scene holds, per-chat retry backoff, dated participant
+history, and actual ACK message IDs in conversation scenes. Evidence retrieval
+remains host-owned.
+
 Everything host-specific (LLM calls, Telegram I/O, persona, state store) is
 injected. Reusable outbound primitives add correlated envelopes and a durable,
 bounded-retry outbox without importing Rain or a Telegram SDK.
 """
 from telegram_presence import hooks
+from telegram_presence.delegate import parse_delegate_result
+from telegram_presence.schema import ASSESSMENT_SCHEMA
 from telegram_presence.delivery import DeliveryRecord, DeliveryState, MessageEnvelope
 from telegram_presence.engage import run_telegram_engage_cycle
-from telegram_presence.inbox import GroupInbox, InboxAddResult, allowed_chats, matched_terms
+from telegram_presence.inbox import GroupInbox, InboxAddResult, allowed_chats, matched_terms, drop_stale_reader_items
 from telegram_presence.group_delivery import (
     GroupActionDeadLettered,
     GroupActionOutbox,
@@ -53,9 +60,12 @@ from telegram_presence.group_delivery import (
 from telegram_presence.outbox import DurableOutbox
 from telegram_presence.roster import entities_block, list_entities, remember_entity
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 __all__ = [
     "hooks",
+    "parse_delegate_result",
+    "ASSESSMENT_SCHEMA",
+    "drop_stale_reader_items",
     "run_telegram_engage_cycle",
     "GroupInbox",
     "InboxAddResult",

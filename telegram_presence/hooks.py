@@ -3,7 +3,7 @@
 The engage/inbox/delegate modules were extracted from a live agent
 (Rain / the Ouroboros project). Inside that agent they reached into her
 state store, persona voice card and outward-text sanitizer. As a
-standalone package those touch points become five injectable hooks with
+standalone package those touch points become injectable hooks with
 safe defaults, so the package works out of the box and a host agent can
 plug its own organs in one `configure()` call:
 
@@ -66,6 +66,8 @@ _outward_sanitizer: Callable[[str], str] = _default_outward_sanitize
 _redactor: Callable[[str], str] = _default_redact
 _self_reference_invariant: str = ""
 _self_reference_violation: Callable[[str], bool] = lambda text: False
+_interlocutor_context_loader: Callable[[Any, list], dict] = lambda root, candidates: {}
+_self_context_loader: Callable[..., str] = lambda *args, **kwargs: ""
 
 
 def configure(
@@ -78,12 +80,15 @@ def configure(
     redactor: Optional[Callable[[str], str]] = None,
     self_reference_invariant: Optional[str] = None,
     self_reference_violation: Optional[Callable[[str], bool]] = None,
+    interlocutor_context_loader: Optional[Callable[[Any, list], dict]] = None,
+    self_context_loader: Optional[Callable[..., str]] = None,
 ) -> None:
     """Install host-agent integrations. Call once at startup; every argument
     is optional and unset arguments keep their current value."""
     global _agent_name, _name_terms, _state_loader
     global _voice_card_loader, _outward_sanitizer, _redactor
     global _self_reference_invariant, _self_reference_violation
+    global _interlocutor_context_loader, _self_context_loader
     if agent_name is not None:
         _agent_name = str(agent_name)
     if name_terms is not None:
@@ -100,6 +105,10 @@ def configure(
         _self_reference_invariant = str(self_reference_invariant)
     if self_reference_violation is not None:
         _self_reference_violation = self_reference_violation
+    if interlocutor_context_loader is not None:
+        _interlocutor_context_loader = interlocutor_context_loader
+    if self_context_loader is not None:
+        _self_context_loader = self_context_loader
 
 
 def agent_name() -> str:
@@ -163,3 +172,20 @@ def violates_self_reference(text: str) -> bool:
         return bool(_self_reference_violation(str(text or "")))
     except Exception:
         return False
+
+
+def render_candidate_interlocutor_contexts(drive_root: Any, candidates: list) -> dict:
+    """Optional host-supplied, public-safe context indexed by candidate ID."""
+    try:
+        result = _interlocutor_context_loader(drive_root, candidates)
+        return result if isinstance(result, dict) else {}
+    except Exception:
+        return {}
+
+
+def render_self_context(*args, **kwargs) -> str:
+    """Optional public-safe host self-context; private memory is never loaded here."""
+    try:
+        return str(_self_context_loader(*args, **kwargs) or "")
+    except Exception:
+        return ""

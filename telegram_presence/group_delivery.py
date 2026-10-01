@@ -229,6 +229,17 @@ def _record_own_reply(drive_root: Any, record: "GroupAction") -> None:
     engage's dedup and crash-gap reconciliation read ``reply`` rows and must
     keep owning that state machine. Delivery must never fail over this write.
     """
+    topic_meta = {}
+    try:
+        from .inbox import GroupInbox
+        if record.msg_id == 0:
+            topic_meta["topic_id"] = None
+        else:
+            for row in GroupInbox(drive_root).pending(chat=record.chat, limit=3000):
+                if row.get("message_id") == record.msg_id and "topic_id" in row:
+                    topic_meta["topic_id"] = row["topic_id"]
+    except Exception:
+        pass  # Unknown topic stays unknown; never infer it from prose.
     try:
         path = pathlib.Path(drive_root) / "state" / "telegram_engage_actions.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -241,6 +252,8 @@ def _record_own_reply(drive_root: Any, record: "GroupAction") -> None:
                 "text": record.payload,
                 "action_id": record.action_id,
                 "via": "tool",
+                "telegram_message_ids": list(record.telegram_message_ids),
+                **topic_meta,
             }, ensure_ascii=False) + "\n")
     except Exception:
         log.debug("telegram_group_delivery: own-reply log write unavailable",
@@ -574,7 +587,7 @@ class GroupActionOutbox:
                 (json.dumps(message_ids), self._now(), action_id),
             )
         if current.action == "reply":
-            _record_own_reply(self.drive_root, current)
+            _record_own_reply(self.drive_root, self.get(action_id) or current)
             _remember_own_group_messages(self.drive_root, current.chat, message_ids)
         return ack
 

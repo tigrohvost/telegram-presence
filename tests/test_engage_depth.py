@@ -88,7 +88,8 @@ def test_self_selected_deep_reply_can_use_delegate():
 
 # --- validate: delegate over cap downgrades instead of dropping ---
 
-def test_validate_delegate_over_cap_downgrades_to_reply():
+def test_validate_delegate_over_cap_downgrades_to_reply(monkeypatch):
+    monkeypatch.setattr(te, "DELEGATE_PER_CYCLE", 2)
     plans = [te.ActionPlan(i, "delegate", text=f"fallback {i}", reason="q")
              for i in (1, 2, 3)]
     out = te.validate_actions(plans, addressed_ids={1, 2, 3})

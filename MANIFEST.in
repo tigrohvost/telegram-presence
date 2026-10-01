@@ -1,0 +1,3 @@
+include README.ru.md SKILL.md CHANGELOG.md UPSTREAM.json
+include tests/conftest.py
+recursive-include assets *.svg

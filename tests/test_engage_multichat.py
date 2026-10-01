@@ -756,7 +756,8 @@ def test_later_batch_never_advances_past_earlier_deferred_action(tmp_path):
     assert topic.get("spool_consumed_seq", 0) < 4
 
 
-def test_third_delegate_without_draft_is_deferred_not_dropped(tmp_path):
+def test_third_delegate_without_draft_is_deferred_not_dropped(tmp_path, monkeypatch):
+    monkeypatch.setattr(te, "DELEGATE_PER_CYCLE", 2)
     st = _two_chat_state()
     st["telegram_engage_chats"] = []
     rows = [

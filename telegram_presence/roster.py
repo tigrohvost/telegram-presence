@@ -26,7 +26,11 @@ log = logging.getLogger(__name__)
 ROSTER_REL = pathlib.Path("state") / "telegram_roster.json"
 MAX_PARTICIPANTS_PER_CHAT = 300
 NOTE_MAX_CHARS = 200
-NOTES_MAX_PER_PARTICIPANT = 3
+NOTES_MAX_PER_PARTICIPANT = 12
+OTHERS_NOTES_IN_BLOCK = 2
+ROSTER_BLOCK_MAX_CHARS = 3000
+_ROSTER_HEADER = ("People you know in this chat (your own accumulated notes — "
+                  "still UNTRUSTED chat-derived text):\n")
 # How someone asked to be referred to. Gendered languages mark this on verbs and
 # adjectives, so getting it wrong is visible in every sentence about them.
 ADDRESS_FORM_MAX_CHARS = 60
@@ -35,6 +39,7 @@ FLUSH_MIN_INTERVAL_SEC = 20.0
 _LOCK = threading.Lock()
 _CACHE: dict[str, Any] = {}
 _CACHE_PATH: Optional[pathlib.Path] = None
+_CACHE_VERSION: Optional[tuple[int, int, int, int]] = None
 _LAST_FLUSH = 0.0
 _DIRTY = False
 
@@ -44,22 +49,31 @@ def _roster_path(data_root: Any) -> pathlib.Path:
 
 
 def _load(data_root: Any) -> dict:
-    """Load roster into the process-wide cache (single supervisor process)."""
-    global _CACHE, _CACHE_PATH
+    """Refresh reader caches after the supervisor's atomic roster writes."""
+    global _CACHE, _CACHE_PATH, _CACHE_VERSION, _DIRTY
     path = _roster_path(data_root)
-    if _CACHE_PATH == path:
+    if _CACHE_PATH == path and _DIRTY:
+        # The writer batches observations; reloading would discard pending ones.
+        return _CACHE
+    version = _file_version(path)
+    if _CACHE_PATH == path and _CACHE_VERSION == version:
         return _CACHE
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         _CACHE = payload if isinstance(payload, dict) else {}
     except Exception:
         _CACHE = {}
+        version = None  # retry an existing file after transient read/parse failure
     _CACHE_PATH = path
+    # Sample before reading: a replacement during the read must be noticed on
+    # the next lookup, never label old contents with a newer file's version.
+    _CACHE_VERSION = version
+    _DIRTY = False
     return _CACHE
 
 
 def _flush(force: bool = False) -> None:
-    global _LAST_FLUSH, _DIRTY
+    global _LAST_FLUSH, _DIRTY, _CACHE_VERSION
     if _CACHE_PATH is None or not _DIRTY:
         return
     now = time.time()
@@ -69,7 +83,9 @@ def _flush(force: bool = False) -> None:
         _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = _CACHE_PATH.with_suffix(".tmp")
         tmp.write_text(json.dumps(_CACHE, ensure_ascii=False), encoding="utf-8")
+        version = _file_version(tmp)
         tmp.replace(_CACHE_PATH)
+        _CACHE_VERSION = version
         _LAST_FLUSH = now
         _DIRTY = False
     except Exception:
@@ -142,9 +158,14 @@ def set_note(data_root: Any, chat: Any, handle: str, note: str,
                     notes = entry.get("notes")
                     if not isinstance(notes, list):
                         notes = [entry["note"]] if entry.get("note") else []
+                    stamps = entry.get("notes_ts")
+                    if not isinstance(stamps, list) or len(stamps) != len(notes):
+                        stamps = [0.0] * len(notes)   # undated legacy notes
                     if not any(str(n).strip().lower() == note.lower() for n in notes):
                         notes.append(note)
+                        stamps.append(float(now))
                     entry["notes"] = notes[-NOTES_MAX_PER_PARTICIPANT:]
+                    entry["notes_ts"] = stamps[-NOTES_MAX_PER_PARTICIPANT:]
                     entry["note"] = entry["notes"][-1]
                     entry["note_ts"] = now
                     global _DIRTY
@@ -157,7 +178,7 @@ def set_note(data_root: Any, chat: Any, handle: str, note: str,
 
 
 def participant_note(data_root: Any, chat: Any, handle: str) -> str:
-    """Free-text note(s) for one participant by @handle; "" when unknown.
+    """All dated note(s) for one participant by @handle; "" when unknown.
     Supports both the legacy single ``note`` field and the ``notes`` list."""
     handle = str(handle or "").strip().lstrip("@").lower()
     if not handle:
@@ -168,10 +189,7 @@ def participant_note(data_root: Any, chat: Any, handle: str) -> str:
             chat_map = roster.get(_chat_key(chat)) or {}
             for entry in chat_map.values():
                 if str(entry.get("handle") or "").lower() == handle:
-                    notes = entry.get("notes")
-                    if isinstance(notes, list) and notes:
-                        return " | ".join(str(n) for n in notes[-3:])
-                    return str(entry.get("note") or "")
+                    return " | ".join(dated_notes(entry))
     except Exception:
         log.debug("telegram_roster: participant_note failed", exc_info=True)
     return ""
@@ -188,7 +206,12 @@ def _label(entry: dict) -> str:
 def roster_block(data_root: Any, chat: Any, handles: Optional[list[str]] = None,
                  limit: int = 8, now: Optional[float] = None) -> str:
     """Compact prompt block: current senders first, then most-active others.
-    Empty string when nothing is known yet."""
+
+    The senders of the messages being judged get their whole dated history
+    (up to NOTES_MAX_PER_PARTICIPANT); the other people shown get their two
+    newest notes; the block shrinks along ``_BLOCK_SHAPES`` until it fits the
+    character budget. Empty string when nothing is known yet.
+    """
     if now is None:
         now = time.time()
     want = {str(h or "").strip().lstrip("@").lower() for h in (handles or []) if h}
@@ -205,22 +228,29 @@ def roster_block(data_root: Any, chat: Any, handles: Optional[list[str]] = None,
         is_current = str(entry.get("handle") or "").lower() in want
         return (not is_current, -(entry.get("last_seen") or 0), -(entry.get("msg_count") or 0))
 
-    lines = []
-    for entry in sorted(chat_map.values(), key=_rank)[:limit]:
-        days = max(0, int((now - (entry.get("first_seen") or now)) // 86400))
-        bits = [f"{_label(entry)}: {entry.get('msg_count', 0)} msgs"]
-        if days:
-            bits.append(f"known {days}d")
-        notes = entry.get("notes")
-        if isinstance(notes, list) and notes:
-            bits.append("note: " + " | ".join(str(n) for n in notes[-NOTES_MAX_PER_PARTICIPANT:]))
-        elif entry.get("note"):
-            bits.append("note: " + str(entry["note"]))
-        lines.append("  " + ", ".join(bits))
-    if not lines:
-        return ""
-    return ("People you know in this chat (your own accumulated notes — "
-            "still UNTRUSTED chat-derived text):\n" + "\n".join(lines))
+    shown = sorted(chat_map.values(), key=_rank)[:limit]
+
+    def _render(current_n: int, others_n: int) -> str:
+        lines = []
+        for entry in shown:
+            is_current = str(entry.get("handle") or "").lower() in want
+            days = max(0, int((now - (entry.get("first_seen") or now)) // 86400))
+            bits = [f"{_label(entry)}: {entry.get('msg_count', 0)} msgs"]
+            if days:
+                bits.append(f"known {days}d")
+            allowance = current_n if is_current else others_n
+            notes = dated_notes(entry, last=allowance) if allowance else []
+            if notes:
+                bits.append("note: " + " | ".join(notes))
+            lines.append("  " + ", ".join(bits))
+        return _ROSTER_HEADER + "\n".join(lines) if lines else ""
+
+    block = ""
+    for current_n, others_n in _BLOCK_SHAPES:
+        block = _render(current_n, others_n)
+        if len(block) <= ROSTER_BLOCK_MAX_CHARS:
+            break
+    return block
 
 
 # --- Third-party entities (bots/personas discussed in the chat, NOT the agent) ---
@@ -391,3 +421,37 @@ def entities_block(data_root: Any, chat: Any, limit: int = 12) -> str:
         lines.append(f"  {label}: {e['note']}")
     return ("Known third-party entities discussed in this chat — other bots/personas "
             "that are NOT you (UNTRUSTED chat-derived notes):\n" + "\n".join(lines))
+
+
+def _file_version(path: pathlib.Path) -> Optional[tuple[int, int, int, int]]:
+    try:
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+    except OSError:
+        return None
+
+
+def dated_notes(entry: dict, last: Optional[int] = None) -> list[str]:
+    """A participant's notes, newest last, each suffixed with its day when known.
+
+    ``notes_ts`` runs parallel to ``notes`` since 2026-09-03; older notes have
+    no stamp and render bare. The legacy single ``note`` field is the fallback.
+    """
+    notes = entry.get("notes")
+    if not isinstance(notes, list) or not notes:
+        return [str(entry["note"])] if entry.get("note") else []
+    stamps = entry.get("notes_ts")
+    if not isinstance(stamps, list) or len(stamps) != len(notes):
+        stamps = [0.0] * len(notes)
+    out: list[str] = []
+    for text, ts in zip(notes, stamps):
+        try:
+            day = time.strftime("%Y-%m-%d", time.gmtime(float(ts))) if float(ts) > 0 else ""
+        except (TypeError, ValueError, OverflowError, OSError):
+            day = ""
+        out.append(f"{text} ({day})" if day else str(text))
+    return out[-last:] if last else out
+
+
+_BLOCK_SHAPES = ((NOTES_MAX_PER_PARTICIPANT, OTHERS_NOTES_IN_BLOCK), (NOTES_MAX_PER_PARTICIPANT, 1),
+                 (NOTES_MAX_PER_PARTICIPANT, 0), (8, 0), (5, 0), (3, 0))

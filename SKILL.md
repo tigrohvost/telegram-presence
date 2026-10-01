@@ -102,6 +102,23 @@ available for hosts that do not need a durable queue.
 Do not present this as durable engage wiring: the boolean engage API does not
 currently reconcile delayed ACKs into its action log and caps.
 
+## Composer and evidence contract (0.5.0)
+
+Use the pinned source and adaptation manifest in [UPSTREAM.json](UPSTREAM.json).
+An injected composer returns reply text or a structured `reply` / `abstain` /
+`error` result. Normalize raw model JSON with `parse_delegate_result`; returned
+strings in the cycle are treated as rendered text. The bundled composer returns
+text on reply and a dictionary on abstention/error. Explicit abstention consumes
+the turn without a fallback. Missing image/document/full-text evidence defers the
+turn without a light draft. Hosts retrieve evidence and inject scoped public
+source context; the package never downloads or executes attachments.
+
+Keep forwarding provenance distinct from the Telegram sender. Scope media to
+chat + topic + message. ACK-derived own turns use the actual sent Telegram IDs.
+Optional interlocutor/self context hooks must return destination-appropriate
+context. Assessment keys cover burst anchors only, not every covered message ID.
+Annotation repairs are row-local; they must not mask incomplete speech batches.
+
 ## Invariants to preserve
 
 - **Silence is a valid answer.** The decider must emit `want: yes/no` per

@@ -111,6 +111,7 @@ class TelethonTransport:
             last = getattr(sender, "last_name", "") or ""
             display = (f"{first} {last}".strip()
                        or getattr(sender, "title", None) or "") or None
+            from telegram_presence.metadata import telethon_attachment_metadata
             return bool(self._inbox.add_message(
                 chat=allowed,
                 message_id=int(getattr(msg, "id", None) or 0),
@@ -122,6 +123,7 @@ class TelethonTransport:
                 reply_to_msg_id=getattr(msg, "reply_to_msg_id", None),
                 topic_id=_message_topic_id(msg),
                 self_id=self._self_id,
+                **telethon_attachment_metadata(msg, chat=allowed, topic_id=_message_topic_id(msg)),
             ))
         except Exception:
             log.warning("telethon transport ingest failed", exc_info=True)

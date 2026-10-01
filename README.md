@@ -30,6 +30,44 @@ personas, forum-topic scheduling lanes, and a durable group-action outbox.
 Stdlib only, no Telegram library dependency: all I/O and LLM calls are
 injected callables.
 
+### v0.5.0 — Rain 4.15.59 sync
+
+Based on Rain's running source at commit
+`4b14ffd8e41b1e9ee5cdf8f280a163af5a995e15` (2026-10-01).
+[Source provenance and adaptation boundaries](UPSTREAM.json) and
+[release notes](CHANGELOG.md) describe the extraction. Runtime remains stdlib-only.
+
+- Composer results distinguish **reply**, **abstain**, and **error**. Explicit
+  abstention consumes the turn without releasing the light draft. Missing
+  image, document, or full-text evidence holds the turn instead of publishing
+  an unsupported fallback.
+- Both transports preserve bounded attachment and forwarding metadata. Media
+  references are scoped to chat, topic, and message. The host must retrieve
+  evidence and pass it to its composer; this package does not download or
+  execute attachments. A forwarded source is distinct from the sender.
+- Addressing handles shared agent names, closed episodes, burst anchor IDs,
+  and optional saved interlocutor context. Quick-reply streaks route through
+  the composer; retry backoff belongs to each chat. Scene holds are bounded
+  to 240 seconds and exempt direct or semantically confirmed addresses.
+- ACK logs carry actual Telegram message IDs and topic roots into the next
+  conversation scene. Participant histories retain 12 dated notes and notice
+  atomic updates from another process. Inbox retention is 6 MB / 3000 rows;
+  `drop_stale_reader_items` is an optional reconnect filter.
+
+**Migration:** existing text-returning composers continue to work. An injected
+composer may also return `{"status": "abstain", "reason": "already answered"}`
+or `{"status": "error", "reason": "evidence unavailable"}`. The bundled
+`compose_delegate_reply` returns a string for a reply and a dictionary for
+abstention/error; callers outside the engage cycle must handle both. Normalize
+raw model JSON with `parse_delegate_result` before returning it from an
+injected composer. The cycle treats returned strings as already rendered text.
+
+`hooks.configure` accepts optional `interlocutor_context_loader(root,
+candidates) -> dict[message_id, str]` and `self_context_loader(surface, root, **kwargs) -> str`.
+Only supply context appropriate for the destination group. Deciders may return
+an assessment list or `{"assessments": [...]}`; `ASSESSMENT_SCHEMA` describes
+the object form. Local validation: **351 tests**, plus wheel installation smoke.
+
 ### v0.3.1 — live Rain + Fable audit
 
 This patch release was checked against Rain's live runtime and reviewed in a
@@ -66,7 +104,8 @@ second-model dialogue with Claude/Fable. It closes three boundary failures:
 - **delegate escalation** — substantive or `deep` questions are escalated
   from the light decider's inline draft to a full composer (knowledge base +
   per-person memory + conversation scene + the social read itself), with the
-  light draft kept as a fallback so the answer is never lost. Delegated
+  light draft kept as a fallback only when evidence is sufficient and the
+  composer has not explicitly abstained. Delegated
   replies are capped at 3500 chars on a sentence boundary, not mid-word.
 - **entity glossary** — a per-chat durable glossary of third-party bots and
   personas people discuss (`remember_entity`), injected into the prompt with

@@ -161,6 +161,8 @@ class BotApiTransport:
                 "topic_id": topic_id,
                 "self_id": self._self_id,
             }
+            from telegram_presence.metadata import bot_attachment_metadata
+            values.update(bot_attachment_metadata(msg))
             try:
                 ingest = getattr(self._inbox, "ingest_message", None)
                 inbox_type = type(self._inbox)

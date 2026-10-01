@@ -99,9 +99,13 @@ def test_compose_caps_length_and_survives_llm_failure():
     def boom(_msgs):
         raise RuntimeError("llm down")
     assert compose_delegate_reply(run_llm=boom, question_text="q",
-                                  sender_label="@a") == ""
+                                  sender_label="@a") == {
+        "status": "error", "reason": "composer_exception",
+    }
     assert compose_delegate_reply(run_llm=lambda m: "   ",
-                                  question_text="q", sender_label="@a") == ""
+                                  question_text="q", sender_label="@a") == {
+        "status": "error", "reason": "invalid_composer_result",
+    }
 
 
 def test_cap_delegate_reply_falls_back_to_a_word_boundary():
