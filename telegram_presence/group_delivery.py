@@ -11,6 +11,8 @@ Stdlib-only; the actual send callables are injected.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import concurrent.futures
 import hashlib
 import inspect
@@ -24,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from .inbox import canonical_chat_peer
+from . import engage_budget
 
 
 log = logging.getLogger(__name__)
@@ -298,6 +301,7 @@ class GroupActionOutbox:
         self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(self.db_path.parent, 0o700)
         with self._connect() as conn:
+            engage_budget.init_schema(conn)
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS group_actions ("
                 "action_id TEXT PRIMARY KEY, chat TEXT NOT NULL, msg_id INTEGER NOT NULL, "
@@ -440,12 +444,17 @@ class GroupActionOutbox:
             _maybe_prune_terminal_actions(conn, now=now_value)
         os.chmod(self.db_path, 0o600)
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         conn = sqlite3.connect(str(self.db_path), timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=FULL")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def enqueue(
         self,
@@ -535,7 +544,7 @@ class GroupActionOutbox:
             ).fetchall()
         return [self._record(row) for row in rows]
 
-    def deliver(self, action_id: str, sender: Callable[[Any, int, str], Any]) -> Any:
+    def deliver(self, action_id: str, sender: Callable[[Any, int, str], Any], *, accounting_day: str = '') -> Any:
         now = self._now()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -545,6 +554,7 @@ class GroupActionOutbox:
             if row is None:
                 raise RuntimeError("group action is missing")
             if row["status"] == "acked":
+                engage_budget.acknowledge_charge(conn, action_id)
                 return {"message_ids": json.loads(row["telegram_message_ids"] or "[]")}
             if row["status"] == "dead":
                 raise GroupActionDeadLettered(self._record(row))
@@ -586,6 +596,10 @@ class GroupActionOutbox:
                 "last_error='', updated_at=? WHERE action_id=?",
                 (json.dumps(message_ids), self._now(), action_id),
             )
+            engage_budget.acknowledge_charge(
+                conn, action_id,
+                day=accounting_day or time.strftime('%Y-%m-%d', time.gmtime(self._now())),
+            )
         if current.action == "reply":
             _record_own_reply(self.drive_root, self.get(action_id) or current)
             _remember_own_group_messages(self.drive_root, current.chat, message_ids)
@@ -617,6 +631,8 @@ def deliver_group_action(
     return_record: bool = False,
     idempotency_key: str = "",
     action_id: str = "",
+    accounting_day: str = "",
+    addressed: bool = False,
 ) -> Any:
     outbox = GroupActionOutbox(drive_root)
     if action_id:
@@ -633,9 +649,14 @@ def deliver_group_action(
         record = outbox.enqueue(
             chat, msg_id, action, payload, idempotency_key=idempotency_key,
         )
-    ack = outbox.deliver(record.action_id, sender)
+    budget_already_charged = False
+    if accounting_day:
+        with outbox._connect() as conn:
+            budget_already_charged = engage_budget.register_charge(conn, record, accounting_day, addressed)
+    ack = outbox.deliver(record.action_id, sender, accounting_day=accounting_day)
     if return_record:
-        return {"ack": ack, "record": outbox.get(record.action_id) or record}
+        return {"ack": ack, "record": outbox.get(record.action_id) or record,
+                "budget_already_charged": budget_already_charged}
     return ack
 
 

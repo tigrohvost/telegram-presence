@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import time as _time
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 from functools import partial
@@ -31,47 +31,67 @@ from . import hooks as _hooks
 from .delegate import cap_delegate_reply
 from .inbox import canonical_chat_peer
 
+from .engage_ledger import (
+    prepare_cycle_ledger,
+    migrate_retry_ledger,
+    _day_key,
+    _normalize_per_chat_ledger,
+    _chat_cursor,
+    _chat_seq_cursor,
+    _chat_retry_not_before,
+    _topic_key,
+    _topic_state,
+    _advance_topic_cursor,
+    _topic_retry_active,
+    _note_topic_failure,
+)
+from .engage_receipts import (
+    ACTION_LOG_REL, DECISION_LOG_REL,
+    _thought_receipt,
+    _append_action_log,
+    _append_decision_log,
+    _action_key,
+    _completed_action_keys,
+    _own_reply_rows,
+    _recent_own_replies,
+)
+from .engage_contracts import (
+    Candidate,
+    ActionPlan,
+    GateVerdict,
+)
+from .engage_limits import (
+    ENGAGE_THROTTLE_SECONDS,
+    ENGAGE_RETRY_BACKOFF_BASE_SECONDS,
+    ENGAGE_DECIDER_CALLS_PER_CHAT,
+    ENGAGE_DECIDER_CALLS_PER_CYCLE,
+    ENGAGE_DECIDER_CANDIDATES_PER_CALL,
+    ENGAGE_TOPIC_INVALID_MAX_ATTEMPTS,
+    ENGAGE_WAIT_MAX_ATTEMPTS,
+    ENGAGE_MIN_GAP_SECONDS,
+    ENGAGE_AUTONOMY_DEFER_MAX_SECONDS,
+    ENGAGE_REPLY_DAILY_CAP,
+    ENGAGE_REACT_DAILY_CAP,
+    ENGAGE_ADDRESSED_REPLY_DAILY_CAP,
+    PER_CHAT_REPLY_DAILY_CAP,
+    PER_CHAT_ADDRESSED_REPLY_DAILY_CAP,
+    ENGAGE_ADDRESSED_REPLIES_PER_CYCLE,
+    ENGAGE_MAX_REPLY_CHARS,
+    ENGAGE_REMEMBER_PER_CYCLE,
+    DELEGATE_PER_CYCLE,
+    EMOJI_ALLOWLIST,
+    SUBSTANTIVE_MIN_CHARS,
+    SUBSTANTIVE_QUESTION_MIN_CHARS,
+    ENGAGE_SCENE_HOLD_MAX_SECONDS,
+)
+
 log = logging.getLogger(__name__)
 
-ENGAGE_THROTTLE_SECONDS = 300          # adapter throttle (how often the organ may look)
-ENGAGE_RETRY_BACKOFF_BASE_SECONDS = 15
-ENGAGE_DECIDER_CALLS_PER_CHAT = 4
-ENGAGE_DECIDER_CALLS_PER_CYCLE = 8
-ENGAGE_DECIDER_CANDIDATES_PER_CALL = 8
-ENGAGE_TOPIC_INVALID_MAX_ATTEMPTS = 3
-ENGAGE_WAIT_MAX_ATTEMPTS = 3
-ENGAGE_MIN_GAP_SECONDS = 120           # min gap between outward actions (anti-spam)
-# A min-gap pause holds an outward action for reconsideration instead of
-# discarding it; this bounds the hold in wall-clock so a topic cursor can never
-# be pinned. Must exceed ENGAGE_MIN_GAP_SECONDS: an attempt budget looked
-# equivalent and dropped messages within seconds while a backlog drained.
-ENGAGE_AUTONOMY_DEFER_MAX_SECONDS = 900
-# Pause reasons that lift on their own, so a held message is worth keeping.
+# Pause reasons that lift on their own, so a held action is worth keeping.
 DEFERRABLE_PAUSE_REASONS = frozenset({"min-gap"})
-ENGAGE_REPLY_DAILY_CAP = 8
-ENGAGE_REACT_DAILY_CAP = 3
-# Addressed replies are demand-driven (people talking TO the agent): the old
-# cap of 20/day was exhausted in the wild (2026-07-08), leaving direct
-# questions unanswered. Unaddressed/proactive caps stay tight — that is the
-# spam vector.
-ENGAGE_ADDRESSED_REPLY_DAILY_CAP = 40
-PER_CHAT_REPLY_DAILY_CAP = 3
-PER_CHAT_ADDRESSED_REPLY_DAILY_CAP = 12
-ENGAGE_ADDRESSED_REPLIES_PER_CYCLE = 3
-ENGAGE_MAX_REPLY_CHARS = 600
-ENGAGE_REMEMBER_PER_CYCLE = 2
-DELEGATE_PER_CYCLE = 3
-EMOJI_ALLOWLIST = ("👍", "🔥", "❤️", "😁", "🤔", "👀", "🙏")
-# A substantive addressed question is routed to the delegate composer even when
-# the light decider chose a plain reply: the decider under-delegated in the wild
-# (1 of 72 replies over 2026-07-01..08 went deep).
-SUBSTANTIVE_MIN_CHARS = 180
-SUBSTANTIVE_QUESTION_MIN_CHARS = 60
 OFF_FLAG_REL = Path("state") / "telegram_engage_off.flag"
 AUTONOMY_OFF_FLAG_REL = Path("state") / "autonomy_off.flag"
 PANIC_FLAG_REL = Path("state") / "panic_stop.flag"
-ACTION_LOG_REL = Path("state") / "telegram_engage_actions.jsonl"
-DECISION_LOG_REL = Path("state") / "telegram_engage_decisions.jsonl"
 
 
 def _is_slash_command(text: str) -> bool:
@@ -84,78 +104,6 @@ def _sanitize(text: str) -> str:
         return redact(str(text or ""))
     except Exception:
         return str(text or "")
-
-
-def _thought_receipt(thought: str) -> dict[str, Any]:
-    """Audit candidate-thought presence without persisting private prose."""
-    value = str(thought or "")
-    return {
-        "inner_thought_present": bool(value.strip()),
-        "inner_thought_chars": len(value),
-        "inner_thought_sha256": hashlib.sha256(value.encode("utf-8")).hexdigest(),
-    }
-
-
-@dataclass
-class Candidate:
-    message_id: int
-    addressed: bool          # True = mention / reply_to_me; False = unaddressed recent
-    snippet: str
-    sender_id: Optional[int] = None
-    from_me: bool = False
-    sender_username: Optional[str] = None
-    chat: str = ""  # group username (e.g. @examplechat)
-    sender_name: Optional[str] = None
-    addressed_kind: str = "none"   # mention | reply | name_only | none
-    mentions_other: bool = False
-    reply_to_username: Optional[str] = None
-    reply_to_me: bool = False
-    ts: float = 0.0
-    full_text: str = ""
-    truncated: bool = False
-    original_chars: int = 0
-    topic_id: Optional[int] = None
-    spool_seq: Optional[int] = None
-    reply_to_message_id: Optional[int] = None
-    mentioned_handles: tuple[str, ...] = ()
-    merged_message_ids: tuple[int, ...] = ()  # burst members folded into this anchor
-    image_present: bool = False
-    media_reference: Optional[dict[str, Any]] = None
-    document_metadata: Optional[dict[str, Any]] = None  # untrusted attachment metadata, never content
-    forward_metadata: Optional[dict[str, Any]] = None  # forwarding source, not proof of authorship
-
-
-@dataclass
-class ActionPlan:
-    message_id: int
-    action: str              # reply | react | notify_owner | ignore | remember | remember_entity | delegate
-    text: str = ""
-    emoji: str = ""
-    reason: str = ""
-    note: str = ""
-    chat_id: str = ""
-    delegated: bool = False  # reply text came from the delegate composer
-    want: str = ""           # yes | no | "" — does Rain genuinely want to answer
-    depth: str = ""          # quick | deep | "" — how deep the answer should go
-    entity: str = ""         # remember_entity: name of the third-party entity
-    referent: str = ""       # who/what the message is ABOUT (not its addressee)
-    addressed_to: str = ""   # self | group | other | unclear
-    addressed_to_entity: str = ""  # optional name/handle for other
-    self_is_addressee: str = ""    # yes | no | unclear (orthogonal for multi-addressee)
-    self_is_referent: str = ""     # yes | no | unclear
-    address_confidence: Optional[float] = None
-    context_sufficient: Optional[float] = None
-    inner_thought: str = ""  # a possible contribution Rain formed privately
-    motivation: str = ""     # why she wants to express or withhold that thought
-    memory_kind: str = ""    # sender | entity | "" (optional side effect)
-
-
-@dataclass
-class GateVerdict:
-    addressed_ok: bool
-    proactive_ok: bool
-    addressed_reason: str = ""
-    proactive_reason: str = ""
 
 
 ADDRESSEE_CLASSES = {"self", "group", "other", "unclear"}
@@ -1367,164 +1315,6 @@ def _resolve_delegate_plans(plans: list[ActionPlan], *, cand_by_id: dict, chat: 
     )
 
 
-def _day_key(now: float) -> str:
-    return _time.strftime("%Y-%m-%d", _time.gmtime(now))
-
-
-def _normalize_per_chat_ledger(led: dict[str, Any]) -> None:
-    """Merge legacy alias spellings into one canonical per-chat state key."""
-    raw = led.get("per_chat")
-    if not isinstance(raw, dict):
-        led["per_chat"] = {}
-        return
-    merged: dict[str, dict[str, Any]] = {}
-    additive = {"reply_count", "addressed_count"}
-    monotonic = {
-        "spool_consumed_ts", "spool_consumed_seq",
-        "retry_not_before_ts", "retry_failure_count",
-    }
-    for raw_chat, raw_entry in raw.items():
-        if not isinstance(raw_entry, dict):
-            continue
-        chat = canonical_chat_peer(raw_chat) or str(raw_chat)
-        entry = merged.setdefault(chat, {})
-        for key, value in raw_entry.items():
-            if key in additive:
-                try:
-                    entry[key] = int(entry.get(key) or 0) + int(value or 0)
-                except (TypeError, ValueError):
-                    entry.setdefault(key, 0)
-            elif key in monotonic:
-                try:
-                    entry[key] = max(float(entry.get(key) or 0), float(value or 0))
-                    if key in {"spool_consumed_seq", "retry_failure_count"}:
-                        entry[key] = int(entry[key])
-                except (TypeError, ValueError):
-                    pass
-            elif key == "topics" and isinstance(value, dict):
-                merged_topics = entry.setdefault("topics", {})
-                if not isinstance(merged_topics, dict):
-                    merged_topics = {}
-                    entry["topics"] = merged_topics
-                topic_monotonic = {
-                    "spool_consumed_ts", "spool_consumed_seq",
-                    "retry_not_before_ts", "retry_failure_count", "updated_ts",
-                }
-                for topic_key, topic_value in value.items():
-                    if not isinstance(topic_value, dict):
-                        continue
-                    merged_topic = merged_topics.setdefault(str(topic_key), {})
-                    if not isinstance(merged_topic, dict):
-                        merged_topic = {}
-                        merged_topics[str(topic_key)] = merged_topic
-                    for topic_field, topic_field_value in topic_value.items():
-                        if topic_field in topic_monotonic:
-                            try:
-                                merged_topic[topic_field] = max(
-                                    float(merged_topic.get(topic_field) or 0),
-                                    float(topic_field_value or 0),
-                                )
-                                if topic_field in {
-                                    "spool_consumed_seq", "retry_failure_count",
-                                }:
-                                    merged_topic[topic_field] = int(
-                                        merged_topic[topic_field]
-                                    )
-                            except (TypeError, ValueError):
-                                pass
-                        else:
-                            merged_topic.setdefault(topic_field, topic_field_value)
-            else:
-                entry.setdefault(key, value)
-    led["per_chat"] = merged
-
-
-def _append_action_log(drive_root: Any, row: dict[str, Any]) -> None:
-    try:
-        path = Path(drive_root) / ACTION_LOG_REL
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    except Exception:
-        log.warning("telegram_engage: action log write failed", exc_info=True)
-
-
-def _append_decision_log(drive_root: Any, row: dict[str, Any]) -> None:
-    """Audit trail of decider plans vs what actually survived policy+validation
-    — makes under-delegation and want-drops observable instead of silent."""
-    try:
-        path = Path(drive_root) / DECISION_LOG_REL
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    except Exception:
-        log.warning("telegram_engage: decision log write failed", exc_info=True)
-
-
-def _action_key(chat: Any, message_id: int, action: str) -> tuple[str, int, str]:
-    return (canonical_chat_peer(chat), int(message_id), str(action or ""))
-
-
-def _completed_action_keys(drive_root: Any, chat: Any) -> set[tuple[str, int, str]]:
-    path = Path(drive_root) / ACTION_LOG_REL
-    keys: set[tuple[str, int, str]] = set()
-    try:
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except Exception:
-                    continue
-                mid = row.get("message_id")
-                action = str(row.get("action") or "")
-                if action in (
-                    "reply", "react", "notify_owner", "remember", "remember_entity",
-                ) and isinstance(mid, int):
-                    # Pre-v4.4.839 rows did not record chat; they all belonged to the current engage chat.
-                    keys.add(_action_key(row.get("chat") or chat, mid, action))
-                elif action == "dead_letter" and isinstance(mid, int):
-                    terminal_action = str(row.get("terminal_action") or "")
-                    if terminal_action in {"reply", "react"}:
-                        keys.add(_action_key(row.get("chat") or chat, mid, terminal_action))
-    except FileNotFoundError:
-        return set()
-    except Exception:
-        log.warning("telegram_engage: action log read failed", exc_info=True)
-    return keys
-
-
-def _own_reply_rows(drive_root: Any, chat: Any, limit: int = 30) -> list[dict]:
-    """Rain's own sent replies in this chat (action-log rows, chronological).
-    Each row keeps message_id = the message she answered, so threads can anchor
-    her side of the conversation. Read-only context, never actionable."""
-    path = Path(drive_root) / ACTION_LOG_REL
-    want = canonical_chat_peer(chat)
-    rows: list[dict] = []
-    try:
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    row = json.loads(line)
-                except Exception:
-                    continue
-                if (isinstance(row, dict) and row.get("action") in ("reply", "reply_sent")
-                        and canonical_chat_peer(row.get("chat")) == want
-                        and str(row.get("text") or "").strip()):
-                    rows.append(row)
-    except FileNotFoundError:
-        return []
-    except Exception:
-        log.warning("telegram_engage: own-replies read failed", exc_info=True)
-        return []
-    from telegram_presence.group_events import sent_reply_rows
-    return sent_reply_rows(rows)[-limit:] if limit > 0 else []
-
-
-def _recent_own_replies(drive_root: Any, chat: Any, limit: int = 5) -> list:
-    """Rain's own recent reply texts in this chat — read-only decider context."""
-    return [str(r["text"]).strip() for r in _own_reply_rows(drive_root, chat, limit=limit)]
-
-
 def gate_open(st: dict, drive_root: Any, now: float) -> "GateVerdict":
     from telegram_presence.engage import (  # deferred: avoids import cycle
         AUTONOMY_OFF_FLAG_REL,
@@ -1580,49 +1370,7 @@ def run_telegram_engage_cycle(
         log.warning("telegram_engage: state unreadable", exc_info=True)
         return {"status": "error", "reason": "state unreadable"}
 
-    led = st.get("telegram_engage") if isinstance(st.get("telegram_engage"), dict) else {}
-    _normalize_per_chat_ledger(led)
-    today = _day_key(now)
-    if led.get("day_key") != today:
-        # Day roll resets budgets but must keep per-chat spool cursors, or
-        # every chat would re-see (and re-judge) its whole recent spool window.
-        old_per_chat = led.get("per_chat") if isinstance(led.get("per_chat"), dict) else {}
-        kept_per_chat = {}
-        for chat_key, entry in old_per_chat.items():
-            if isinstance(entry, dict) and (
-                entry.get("spool_consumed_ts") is not None
-                or entry.get("spool_consumed_seq") is not None
-                or entry.get("retry_not_before_ts") is not None
-                or isinstance(entry.get("topics"), dict)
-            ):
-                kept = {
-                    "day_key": today, "reply_count": 0, "addressed_count": 0,
-                }
-                if entry.get("spool_consumed_ts") is not None:
-                    kept["spool_consumed_ts"] = entry["spool_consumed_ts"]
-                if entry.get("spool_consumed_seq") is not None:
-                    kept["spool_consumed_seq"] = entry["spool_consumed_seq"]
-                if entry.get("retry_not_before_ts") is not None:
-                    kept["retry_not_before_ts"] = entry["retry_not_before_ts"]
-                    kept["retry_failure_count"] = int(
-                        entry.get("retry_failure_count") or 0
-                    )
-                if isinstance(entry.get("topics"), dict):
-                    kept["topics"] = entry["topics"]
-                kept_per_chat[chat_key] = kept
-        led = {"day_key": today, "reply_count_today": 0, "react_count_today": 0,
-               "per_chat": kept_per_chat,
-               "addressed_reply_count_today": 0,
-               "last_action_ts": led.get("last_action_ts", 0),
-               "spool_consumed_ts": led.get("spool_consumed_ts", 0),
-               "spool_consumed_seq": led.get("spool_consumed_seq"),
-               # Preserve lifecycle state across daily budget rollover.
-               "scene_holds": (led.get("scene_holds") if
-                               isinstance(led.get("scene_holds"), dict) else {})}
-    led.setdefault("reply_count_today", 0)
-    led.setdefault("react_count_today", 0)
-    led.setdefault("addressed_reply_count_today", 0)
-    led["last_cycle_ts"] = now
+    led = prepare_cycle_ledger(st, now)
 
     def _persist(result: dict) -> dict:
         st["telegram_engage"] = led
@@ -1647,6 +1395,20 @@ def run_telegram_engage_cycle(
     if not verdict.addressed_ok:
         return _persist({"status": "skipped", "reason": verdict.addressed_reason})
 
+    from telegram_presence.engage_budget import restore_delivery_budget
+    try:
+        initialized = restore_delivery_budget(drive_root, led)
+    except Exception:
+        log.warning("telegram_engage: delivery budget unavailable", exc_info=True)
+        return _persist({"status": "error", "reason": "delivery budget unavailable",
+                         "retryable_failure": True})
+    if initialized:
+        # Establish the legacy offset before any external effect. A failed
+        # first save must not make a later ACK indistinguishable from old debt.
+        prepared = _persist({"status": "prepared"})
+        if prepared.get('state_persisted') is False:
+            return prepared
+
     results: list[dict] = []
     max_ts_overall: Optional[float] = None
     max_seq_overall: Optional[int] = None
@@ -1655,22 +1417,7 @@ def run_telegram_engage_cycle(
     per_chat = led.setdefault("per_chat", {})
     decider_budget = {"remaining": ENGAGE_DECIDER_CALLS_PER_CYCLE}
 
-    # One-version migration from the old global retry ledger.  Preserve its
-    # deadline, but copy it into each configured chat so the first recovered
-    # lane cannot continue blocking every unrelated lane.
-    legacy_retry_deadline = float(led.get("retry_not_before_ts") or 0)
-    legacy_retry_count = int(led.get("retry_failure_count") or 0)
-    if legacy_retry_deadline:
-        for chat in chats:
-            pcd = per_chat.setdefault(
-                canonical_chat_peer(chat),
-                {"day_key": led.get("day_key", ""), "reply_count": 0,
-                 "addressed_count": 0},
-            )
-            pcd.setdefault("retry_not_before_ts", legacy_retry_deadline)
-            pcd.setdefault("retry_failure_count", legacy_retry_count)
-    led.pop("retry_not_before_ts", None)
-    led.pop("retry_failure_count", None)
+    migrate_retry_ledger(led, chats)
 
     for chat in chats:
         pcd = per_chat.setdefault(
@@ -1760,69 +1507,6 @@ def run_telegram_engage_cycle(
     return _persist(out)
 
 
-def _chat_cursor(led: dict, chat: Any) -> float:
-    """Spool cursor for one chat; falls back to the legacy global cursor."""
-    per_chat = led.get("per_chat") if isinstance(led.get("per_chat"), dict) else {}
-    entry = per_chat.get(canonical_chat_peer(chat)) if isinstance(per_chat, dict) else None
-    if isinstance(entry, dict) and entry.get("spool_consumed_ts") is not None:
-        try:
-            return float(entry["spool_consumed_ts"])
-        except (TypeError, ValueError):
-            pass
-    try:
-        return float(led.get("spool_consumed_ts") or 0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _chat_seq_cursor(led: dict, chat: Any) -> Optional[int]:
-    """Monotonic spool cursor; None keeps legacy timestamp filtering active."""
-    per_chat = led.get("per_chat") if isinstance(led.get("per_chat"), dict) else {}
-    entry = per_chat.get(canonical_chat_peer(chat)) if isinstance(per_chat, dict) else None
-    value = entry.get("spool_consumed_seq") if isinstance(entry, dict) else None
-    if value is None:
-        value = led.get("spool_consumed_seq")
-    if value is None:
-        return None
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
-        return None
-
-
-def _chat_retry_not_before(led: dict, chat: Any) -> float:
-    """Retry deadline for one chat, with a read-only legacy-global fallback."""
-    per_chat = led.get("per_chat") if isinstance(led.get("per_chat"), dict) else {}
-    entry = per_chat.get(canonical_chat_peer(chat)) if isinstance(per_chat, dict) else None
-    value = entry.get("retry_not_before_ts") if isinstance(entry, dict) else None
-    if value is None:
-        value = led.get("retry_not_before_ts")
-    try:
-        return max(0.0, float(value or 0))
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _topic_key(topic_id: Optional[int]) -> str:
-    return "main" if topic_id is None else f"topic:{int(topic_id)}"
-
-
-def _topic_state(pcd: dict[str, Any], topic_id: Optional[int]) -> dict[str, Any]:
-    topics = pcd.setdefault("topics", {})
-    if not isinstance(topics, dict):
-        topics = {}
-        pcd["topics"] = topics
-    key = _topic_key(topic_id)
-    entry = topics.get(key)
-    if not isinstance(entry, dict):
-        entry = {}
-        for cursor_key in ("spool_consumed_ts", "spool_consumed_seq"):
-            if pcd.get(cursor_key) is not None:
-                entry[cursor_key] = pcd[cursor_key]
-        topics[key] = entry
-    return entry
-
-
 def _candidate_after_topic_cursor(candidate: Candidate, entry: dict[str, Any]) -> bool:
     cursor_seq = entry.get("spool_consumed_seq")
     if cursor_seq is not None and candidate.spool_seq is not None:
@@ -1842,50 +1526,6 @@ def _candidate_after_topic_cursor(candidate: Candidate, entry: dict[str, Any]) -
         # Preserve compatibility rather than treating their default ts=0 as
         # proven pre-checkpoint history.
     return True
-
-
-def _advance_topic_cursor(entry: dict[str, Any], candidates: list[Candidate], now: float,
-                          *, clear_failure: bool = True) -> None:
-    seqs = [int(c.spool_seq) for c in candidates if c.spool_seq is not None]
-    timestamps = [float(c.ts) for c in candidates]
-    if seqs:
-        entry["spool_consumed_seq"] = max(
-            int(entry.get("spool_consumed_seq") or 0), max(seqs)
-        )
-    if timestamps:
-        entry["spool_consumed_ts"] = max(
-            float(entry.get("spool_consumed_ts") or 0), max(timestamps)
-        )
-    entry["updated_ts"] = float(now)
-    if clear_failure:
-        entry["retry_failure_count"] = 0
-        entry.pop("retry_not_before_ts", None)
-
-
-def _topic_retry_active(entry: dict[str, Any], now: float) -> bool:
-    try:
-        return float(entry.get("retry_not_before_ts") or 0) > float(now)
-    except (TypeError, ValueError):
-        return False
-
-
-def _note_topic_failure(entry: dict[str, Any], now: float) -> tuple[int, bool]:
-    """Record one topic-local failure; return (attempts, quarantined)."""
-    attempts = min(
-        ENGAGE_TOPIC_INVALID_MAX_ATTEMPTS,
-        int(entry.get("retry_failure_count") or 0) + 1,
-    )
-    entry["retry_failure_count"] = attempts
-    entry["updated_ts"] = float(now)
-    if attempts >= ENGAGE_TOPIC_INVALID_MAX_ATTEMPTS:
-        entry.pop("retry_not_before_ts", None)
-        return attempts, True
-    delay = min(
-        ENGAGE_THROTTLE_SECONDS,
-        ENGAGE_RETRY_BACKOFF_BASE_SECONDS * (2 ** (attempts - 1)),
-    )
-    entry["retry_not_before_ts"] = float(now) + float(delay)
-    return attempts, False
 
 
 def _run_chat_pass(
@@ -2588,9 +2228,6 @@ def _check_caps(state, chat_id, is_addressed):
     return True, 'ok'
 
 
-ENGAGE_SCENE_HOLD_MAX_SECONDS = 240
-
-
 def row_in_topic(row: dict[str, Any], topic_id: Optional[int], *, forum_roots: set) -> bool:
     """Pure topic membership for observed context, never a send permission.
 
@@ -2630,224 +2267,20 @@ def apply_action_plans(
     do_react: Callable[[Any, int, str], bool],
     notify: Callable[[str], Any],
 ) -> dict:
-    """Carry out one chat's action plans. Returns what it could not mutate.
+    """Compatibility adapter: deliver outcomes, then apply them to cycle state."""
+    from .engage_delivery import apply_action_plans as deliver
+    from .engage_ledger import apply_delivery_result
+    from .engage_budget import restore_delivery_budget
 
-    ``{"acted": int, "applied_side_effects": int, "delivery_failed_ids": set}``
-    — deliveries that reached Telegram, local side effects (roster notes,
-    owner notifications), and the message ids whose delivery failed and which
-    the caller folds back into the deferred set.
-    """
-    from telegram_presence.engage import (  # deferred: avoids import cycle
-        ENGAGE_REACT_DAILY_CAP,
-        _action_key,
-        _append_action_log,
-        _chat_caps,
-        _global_caps,
-        canonical_chat_peer,
+    result = deliver(
+        drive_root, plans=plans, chat=chat, st=st, led=led, pcd=pcd, now=now,
+        owner=owner, completed_actions=completed_actions, cand_by_id=cand_by_id,
+        addressed_ids=addressed_ids, do_reply=do_reply, do_react=do_react, notify=notify,
     )
-
-    acted = 0
-    applied_side_effects = 0
-    delivery_failed_ids: set[int] = set()
-    for p in plans:
-        try:
-            if p.action == "reply":
-                key = _action_key(chat, p.message_id, "reply")
-                if key in completed_actions:
-                    continue
-                # Per-chat budget check
-                if pcd.get('day_key') != led.get('day_key', ''):
-                    pcd['day_key'] = led.get('day_key', '')
-                    pcd['reply_count'] = 0
-                    pcd['addressed_count'] = 0
-                is_addressed = p.message_id in addressed_ids
-                _reply_cap, _addressed_cap = _chat_caps(st, chat)
-                _g_reply_cap, _g_addressed_cap = _global_caps(st)
-                if is_addressed:
-                    if pcd['addressed_count'] >= _addressed_cap:
-                        deferred_message_ids.add(p.message_id)
-                        continue
-                    if led["addressed_reply_count_today"] >= _g_addressed_cap:
-                        deferred_message_ids.add(p.message_id)
-                        continue
-                else:
-                    if led["reply_count_today"] >= _g_reply_cap:
-                        deferred_message_ids.add(p.message_id)
-                        continue
-                    if pcd['reply_count'] >= _reply_cap:
-                        deferred_message_ids.add(p.message_id)
-                        continue
-                from telegram_presence.group_delivery import deliver_group_action
-                delivery = deliver_group_action(
-                    drive_root, chat=chat, msg_id=p.message_id,
-                    action="reply", payload=p.text, sender=do_reply,
-                    return_record=True,
-                )
-                if delivery:
-                    delivered_text = str(delivery["record"].payload)
-                    completed_actions.add(key)
-                    counter = "addressed_reply_count_today" if is_addressed else "reply_count_today"
-                    led[counter] += 1
-                    if is_addressed:
-                        pcd['addressed_count'] += 1
-                    else:
-                        pcd['reply_count'] += 1
-                    led["last_action_ts"] = now
-                    acted += 1
-                    _c = cand_by_id.get(p.message_id)
-                    _log_row = {"ts": now, "chat": canonical_chat_peer(chat),
-                                "action": "reply",
-                                "message_id": p.message_id, "text": delivered_text,
-                                "action_id": delivery["record"].action_id,
-                                "telegram_message_ids": list(delivery["record"].telegram_message_ids),
-                                "topic_id": getattr(_c, "topic_id", None), "reply_to_message_id": getattr(_c, "reply_to_message_id", None),
-                                "addressed": is_addressed, "reply_to_username": getattr(_c, "reply_to_username", None),
-                                "addressed_kind": getattr(_c, "addressed_kind", "none"), "reply_to_me": getattr(_c, "reply_to_me", False),
-                                "mentions_other": getattr(_c, "mentions_other", False),
-                                "addressed_to": p.addressed_to,
-                                "addressed_to_entity": p.addressed_to_entity,
-                                "self_is_addressee": p.self_is_addressee,
-                                "self_is_referent": p.self_is_referent,
-                                "address_confidence": p.address_confidence,
-                                "context_sufficient": p.context_sufficient,
-                                "referent": p.referent,
-                                "motivation": p.motivation,
-                                "reason": p.reason}
-                    if p.delegated:
-                        _log_row["delegated"] = True
-                    _append_action_log(drive_root, _log_row)
-                else:
-                    delivery_failed_ids.add(p.message_id)
-            elif p.action == "react":
-                key = _action_key(chat, p.message_id, "react")
-                if key in completed_actions:
-                    continue
-                if led["react_count_today"] >= ENGAGE_REACT_DAILY_CAP:
-                    deferred_message_ids.add(p.message_id)
-                    continue
-                from telegram_presence.group_delivery import deliver_group_action
-                delivery = deliver_group_action(
-                    drive_root, chat=chat, msg_id=p.message_id,
-                    action="react", payload=p.emoji, sender=do_react,
-                    return_record=True,
-                )
-                if delivery:
-                    delivered_emoji = str(delivery["record"].payload)
-                    completed_actions.add(key)
-                    led["react_count_today"] += 1
-                    led["last_action_ts"] = now
-                    acted += 1
-                    _c = cand_by_id.get(p.message_id)
-                    _append_action_log(drive_root, {"ts": now,
-                                                    "chat": canonical_chat_peer(chat),
-                                                    "action": "react",
-                                                    "message_id": p.message_id, "emoji": delivered_emoji,
-                                                    "topic_id": getattr(_c, "topic_id", None),
-                                                    "addressed_kind": getattr(_c, "addressed_kind", "none"),
-                                                    "mentions_other": getattr(_c, "mentions_other", False),
-                                                    "addressed_to": p.addressed_to,
-                                                    "addressed_to_entity": p.addressed_to_entity,
-                                                    "self_is_addressee": p.self_is_addressee,
-                                                    "self_is_referent": p.self_is_referent,
-                                                    "referent": p.referent,
-                                                    "reason": p.reason})
-                else:
-                    delivery_failed_ids.add(p.message_id)
-            elif p.action == "remember":
-                key = _action_key(chat, p.message_id, "remember")
-                if key in completed_actions:
-                    continue
-                _c = cand_by_id.get(p.message_id)
-                handle = getattr(_c, "sender_username", None)
-                if not handle:
-                    continue
-                try:
-                    from telegram_presence.roster import set_note
-                    if set_note(drive_root, chat, handle, p.note, now=now):
-                        completed_actions.add(key)
-                        applied_side_effects += 1
-                        _append_action_log(drive_root, {"ts": now,
-                                                        "chat": canonical_chat_peer(chat),
-                                                        "action": "remember",
-                                                        "message_id": p.message_id,
-                                                        "handle": handle, "note": p.note,
-                                                        "reason": p.reason})
-                except Exception:
-                    log.debug("telegram_engage: remember failed", exc_info=True)
-                    deferred_message_ids.add(p.message_id)
-            elif p.action == "remember_entity":
-                key = _action_key(chat, p.message_id, "remember_entity")
-                if key in completed_actions:
-                    continue
-                try:
-                    from telegram_presence.roster import remember_entity
-                    if remember_entity(drive_root, chat, p.entity, p.note, now=now):
-                        completed_actions.add(key)
-                        applied_side_effects += 1
-                        _append_action_log(drive_root, {"ts": now,
-                                                        "chat": canonical_chat_peer(chat),
-                                                        "action": "remember_entity",
-                                                        "message_id": p.message_id,
-                                                        "entity": p.entity, "note": p.note,
-                                                        "reason": p.reason})
-                except Exception:
-                    log.debug("telegram_engage: remember_entity failed", exc_info=True)
-                    deferred_message_ids.add(p.message_id)
-            elif p.action == "notify_owner":
-                key = _action_key(chat, p.message_id, "notify_owner")
-                if key in completed_actions:
-                    continue
-                if owner <= 0:
-                    deferred_message_ids.add(p.message_id)
-                    continue
-                notify(f"[tg #{p.message_id}] {p.reason or p.text}")
-                completed_actions.add(key)
-                applied_side_effects += 1
-                _c = cand_by_id.get(p.message_id)
-                _append_action_log(drive_root, {"ts": now,
-                                                "chat": canonical_chat_peer(chat),
-                                                "action": "notify_owner",
-                                                "message_id": p.message_id,
-                                                "addressed_kind": getattr(_c, "addressed_kind", "none"),
-                                                "mentions_other": getattr(_c, "mentions_other", False),
-                                                "addressed_to": p.addressed_to,
-                                                "addressed_to_entity": p.addressed_to_entity,
-                                                "self_is_addressee": p.self_is_addressee,
-                                                "self_is_referent": p.self_is_referent,
-                                                "referent": p.referent,
-                                                "reason": p.reason})
-        except Exception as exc:
-            from telegram_presence.group_delivery import GroupActionDeadLettered
-            if isinstance(exc, GroupActionDeadLettered):
-                # Exhausted delivery is terminal, not retryable. Persist one
-                # explicit tombstone and let the chat cursor drain; otherwise
-                # the same stable action ID poisons this lane forever.
-                _append_action_log(drive_root, {
-                    "ts": now,
-                    "chat": canonical_chat_peer(chat),
-                    "action": "dead_letter",
-                    "terminal_action": p.action,
-                    "message_id": p.message_id,
-                    "attempts": exc.record.attempts,
-                    "last_error": exc.record.last_error[:200],
-                })
-                try:
-                    notify(
-                        f"⚠️ Telegram group delivery permanently failed "
-                        f"for {chat} #{p.message_id} ({p.action})"
-                    )
-                except Exception:
-                    log.debug("telegram_engage: dead-letter owner alert failed", exc_info=True)
-                continue
-            if p.action in ("reply", "react", "notify_owner"):
-                delivery_failed_ids.add(p.message_id)
-            log.warning("telegram_engage: action apply failed", exc_info=True)
-
-    return {
-        "acted": acted,
-        "applied_side_effects": applied_side_effects,
-        "delivery_failed_ids": delivery_failed_ids,
-    }
+    applied = apply_delivery_result(led, pcd, completed_actions, deferred_message_ids,
+                                    result, chat=chat, now=now)
+    restore_delivery_budget(drive_root, led)
+    return applied
 
 
 def apply_autonomy_pause(plans: list[Any], *, addressed_ids: set[int], verdict: Any,

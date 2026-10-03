@@ -25,7 +25,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 try:  # pragma: no cover - Unix path is exercised; fallback is single-process
     import fcntl
@@ -249,13 +249,21 @@ def chat_matches_any(chat_username: Optional[str], chat_id: Any,
 
 
 class GroupInbox:
-    """Bounded jsonl spool of group candidates + legacy receipt refresh."""
+    """Bounded spool, optionally protected by a host's durable consumer cursor.
 
-    def __init__(self, drive_root: Any):
+    ``retention_cursor`` returns the largest contiguous ``spool_seq`` committed
+    by every required consumer. Return zero before the first commit; with
+    multiple consumers use their minimum. It runs under the storage lock and
+    must only read the host checkpoint, never call back into this inbox.
+    Without it, retention remains a bounded recent-history window.
+    """
+
+    def __init__(self, drive_root: Any, *, retention_cursor: Optional[Callable[[], int]] = None):
         self._root = Path(drive_root)
         self._spool = self._root / SPOOL_REL
         self._receipt = self._root / RECEIPT_REL
         self._seq_path = self._root / SPOOL_SEQ_REL
+        self._retention_cursor = retention_cursor
         self._storage_lock_path = self._spool.parent / ".telegram_group_inbox.lock"
         self._lock = threading.Lock()
         self._seen: set[tuple[str, int]] = set()
@@ -518,6 +526,8 @@ class GroupInbox:
             ordinal = 0
             with self._spool.open("r", encoding="utf-8") as fh:
                 for line in fh:
+                    if not line.endswith("\n"):
+                        break  # An unfinished append is replayed on the next read.
                     try:
                         row = json.loads(line)
                     except Exception:
@@ -581,6 +591,8 @@ class GroupInbox:
             log.warning("telegram_group_inbox: seen-id recovery failed", exc_info=True)
             return
         for line in lines:
+            if not line.endswith("\n"):
+                continue
             try:
                 row = json.loads(line)
                 key = (_chat_key(row["chat"]), int(row["message_id"]))
@@ -709,6 +721,8 @@ class GroupInbox:
         return next_seq
 
     def _rotate_locked(self, incoming_bytes: int = 0) -> None:
+        if incoming_bytes > MAX_SPOOL_BYTES:
+            raise OSError("group spool row exceeds byte limit")
         try:
             if self._spool.stat().st_size + incoming_bytes <= MAX_SPOOL_BYTES:
                 return
@@ -718,14 +732,41 @@ class GroupInbox:
         # ``full_text`` and 500 of them can exceed the byte cap on their own.
         budget = max(0, MAX_SPOOL_BYTES - incoming_bytes)
         lines = self._spool.read_bytes().splitlines(keepends=True)
+        ack = None
+        if self._retention_cursor is not None:
+            ack = self._retention_cursor()
+            if isinstance(ack, bool) or not isinstance(ack, int) or ack < 0:
+                raise ValueError("retention cursor must be a nonnegative integer")
+        removable = []
+        ordinal = 0
+        for at, raw_line in enumerate(lines):
+            try:
+                item = json.loads(raw_line)
+                if not isinstance(item, dict):
+                    raise ValueError("invalid row")
+                ordinal += 1
+                seq = int(item.get("spool_seq") or ordinal)
+                if not item.get("spool_seq"):
+                    # Persist legacy ordinals before rotation changes line positions.
+                    item["spool_seq"] = seq
+                    lines[at] = (json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8")
+                removable.append(ack is None or 0 < seq <= ack)
+            except (ValueError, TypeError):
+                removable.append(ack is None)
+        unread_bytes = sum(len(line) for line, safe in zip(lines, removable) if not safe)
+        if unread_bytes > budget:
+            raise OSError("group spool full: consumer has not acknowledged pending rows")
+        optional_budget = budget - unread_bytes
+        optional_count = 0
         kept_newest: list[bytes] = []
-        kept_bytes = 0
-        for raw_line in reversed(lines[-MAX_SPOOL_RETAIN_ROWS:]):
+        for raw_line, safe in reversed(list(zip(lines, removable))):
             line = raw_line if raw_line.endswith(b"\n") else raw_line + b"\n"
-            if kept_bytes + len(line) > budget:
-                break
+            if safe:
+                if optional_count >= MAX_SPOOL_RETAIN_ROWS or len(line) > optional_budget:
+                    continue
+                optional_budget -= len(line)
+                optional_count += 1
             kept_newest.append(line)
-            kept_bytes += len(line)
         payload = b"".join(reversed(kept_newest))
         temporary_name: Optional[str] = None
         try:

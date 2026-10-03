@@ -873,11 +873,16 @@ def test_state_save_failure_is_reported_and_durable_reply_is_not_resent(tmp_path
     base_state["telegram_engage_chats"] = []
     replies = []
 
+    def save(snapshot):
+        if "delivery_budget_basis" in base_state["telegram_engage"]:
+            raise OSError("state down after delivery")
+        base_state.update(json.loads(json.dumps(snapshot)))
+
     def run_once():
         return te.run_telegram_engage_cycle(
             drive_root=tmp_path,
             load_state=lambda: json.loads(json.dumps(base_state)),
-            save_state=lambda _saved: (_ for _ in ()).throw(OSError("state down")),
+            save_state=save,
             fetch_candidates=lambda *_args, **_kwargs: _packets()["@chata"],
             run_decider=lambda _prompt: _decision(
                 _assessment(1, "reply", text="sent once"),

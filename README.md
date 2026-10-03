@@ -22,71 +22,44 @@ Not a bot framework — the part of an agent that decides <i>whether it wants to
 The agent decides *whether it wants to speak at all*, how deep the answer
 should be, and keeps its group behavior observable.
 
-Made with **Rain**'s participation (the Ouroboros project), a live autonomous agent,
-after a week of tuning her group-chat quality against real conversations —
-re-synced in v0.3.0 with the next round of her live fixes: a full
-social-read decider contract, an entity glossary against sound-alike
-personas, forum-topic scheduling lanes, and a durable group-action outbox.
-Stdlib only, no Telegram library dependency: all I/O and LLM calls are
-injected callables.
+Developed with **Rain** (the Ouroboros project) and adapted from her live group
+presence stack. Stdlib only: Telegram I/O, model calls, persona, and memory
+context are supplied by the host.
 
-### v0.5.0 — Rain 4.15.59 sync
+### v0.6.0 — delivery and memory-input reliability
 
-Based on Rain's running source at commit
-`4b14ffd8e41b1e9ee5cdf8f280a163af5a995e15` (2026-10-01).
-[Source provenance and adaptation boundaries](UPSTREAM.json) and
-[release notes](CHANGELOG.md) describe the extraction. Runtime remains stdlib-only.
+Ports reliability changes from **Rain 4.15.74** (2026-10-03).
+[Changelog](CHANGELOG.md) · [Pinned source and adaptation notes](UPSTREAM.json).
 
-- Composer results distinguish **reply**, **abstain**, and **error**. Explicit
-  abstention consumes the turn without releasing the light draft. Missing
-  image, document, or full-text evidence holds the turn instead of publishing
-  an unsupported fallback.
-- Both transports preserve bounded attachment and forwarding metadata. Media
-  references are scoped to chat, topic, and message. The host must retrieve
-  evidence and pass it to its composer; this package does not download or
-  execute attachments. A forwarded source is distinct from the sender.
-- Addressing handles shared agent names, closed episodes, burst anchor IDs,
-  and optional saved interlocutor context. Quick-reply streaks route through
-  the composer; retry backoff belongs to each chat. Scene holds are bounded
-  to 240 seconds and exempt direct or semantically confirmed addresses.
-- ACK logs carry actual Telegram message IDs and topic roots into the next
-  conversation scene. Participant histories retain 12 dated notes and notice
-  atomic updates from another process. Inbox retention is 6 MB / 3000 rows;
-  `drop_stale_reader_items` is an optional reconnect filter.
+- Delivery ACKs and budget charges commit together. After a restart or failed
+  state save, reply/reaction caps recover without charging a send twice.
+- Delivery outcomes, ledger transitions, and receipt storage have separate
+  modules. Receipt queries use a rebuildable incremental index; unfinished
+  journal lines wait for completion. Scene holds survive the UTC day rollover.
+- `GroupInbox(root, retention_cursor=load_committed_seq)` protects every row
+  beyond the host's durable consumer checkpoint. At the 6 MB limit, ingestion
+  returns `safe_to_ack=False` until consumers catch up. Without this optional
+  callback, the existing bounded recent-history retention remains in effect.
+- Outbox connections close after each transaction. Runtime remains stdlib-only,
+  Python 3.10+; **385 synthetic tests** cover the package.
 
-**Migration:** existing text-returning composers continue to work. An injected
-composer may also return `{"status": "abstain", "reason": "already answered"}`
-or `{"status": "error", "reason": "evidence unavailable"}`. The bundled
-`compose_delegate_reply` returns a string for a reply and a dictionary for
-abstention/error; callers outside the engage cycle must handle both. Normalize
-raw model JSON with `parse_delegate_result` before returning it from an
-injected composer. The cycle treats returned strings as already rendered text.
+The retention callback returns a nonnegative `spool_seq` (zero initially), or
+the minimum committed sequence of all required consumers. Advance it only
+after their work is durable. Read a saved checkpoint inside the callback;
+do not call the inbox from it. Private memory storage and retrieval belong to
+the host. Configure every writer sharing a spool with the same callback.
+`hooks.configure` accepts `interlocutor_context_loader(root, candidates)` and
+`self_context_loader(surface, root, **kwargs)`; supply context appropriate for
+the destination group.
 
-`hooks.configure` accepts optional `interlocutor_context_loader(root,
-candidates) -> dict[message_id, str]` and `self_context_loader(surface, root, **kwargs) -> str`.
-Only supply context appropriate for the destination group. Deciders may return
-an assessment list or `{"assessments": [...]}`; `ASSESSMENT_SCHEMA` describes
-the object form. Local validation: **351 tests**, plus wheel installation smoke.
-
-### v0.3.1 — live Rain + Fable audit
-
-This patch release was checked against Rain's live runtime and reviewed in a
-second-model dialogue with Claude/Fable. It closes three boundary failures:
-
-- legacy `group_actions` databases now migrate in place before the current
-  natural-key index is installed; chat aliases are canonicalized, true
-  duplicate intents are superseded deterministically, and distinct legacy
-  standalone posts (`msg_id=0`) remain distinct;
-- both bundled adapters carry real forum-topic roots into `GroupInbox`.
-  Bot API accepts `message_thread_id` only when `is_topic_message` is true;
-  Telethon requires the independent MTProto `forum_topic` flag before using
-  direct or nested thread roots, while still handling topic starters. Newly
-  discovered topic lanes inherit the safe chat checkpoint, so enabling topic
-  identity cannot replay pre-upgrade history;
-- a failed `save_state` no longer looks fully successful: the cycle returns
-  `state_persisted=false`, `persistence_error="state_save_failed"`, and
-  `retryable_failure=true`. Already ACKed group intents remain deduplicated
-  when the scheduler retries the cycle.
+**Compatibility:** the engage cycle and text-returning composers keep their
+interfaces. `save_state` must durably save the initial budget checkpoint before
+any send; failure returns `state_persisted=False` and `retryable_failure=True`.
+Composers may also return `{"status": "abstain", "reason": "already answered"}`
+or `{"status": "error", "reason": "evidence unavailable"}`. The bundled composer
+returns a string for replies and a dictionary otherwise; normalize raw model
+JSON with `parse_delegate_result`. `ASSESSMENT_SCHEMA` describes the decider's
+`{"assessments": [...]}` form; assessment lists remain supported.
 
 ## What it does
 
@@ -307,10 +280,10 @@ outbox.dispatch_due({
 })
 ```
 
-The existing engage cycle intentionally keeps its simple boolean callback
-contract. Use the outbox for host-owned outbound workflows that also consume
-`DeliveryRecord` ACKs; delayed ACK reconciliation into engage action logs and
-caps is outside this package's current engage API.
+The engage cycle keeps its existing callback contract and uses
+`GroupActionOutbox`, whose ACKs now recover engage caps automatically.
+The generic `DurableOutbox` above serves host-owned workflows: the host consumes
+its `DeliveryRecord` ACKs and handles any integration with engagement.
 
 The durable states are `pending`, `sending`, `acked`, `failed`, and
 `dead_letter`. Failures back off exponentially up to the configured ceiling;
@@ -395,7 +368,7 @@ answer people from a retired chat.
 ## Tests
 
 ```
-python -m pytest tests/ -q    # 265 tests, no network, no Telegram account
+python -m pytest tests/ -q    # 385 tests, no network, no Telegram account
 python -m pytest tests/test_outbox.py tests/test_transports.py -q
 ```
 

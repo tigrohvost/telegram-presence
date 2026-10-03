@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.6.0 — 2026-10-03
+
+Port reusable delivery and retention changes from Rain 4.15.74, source commit
+`69b8a79e9641344a1c3f00a35d441d0d9e22d828`.
+
+- Split delivery contracts, ledger transitions, budget accounting, and receipts
+  while preserving the public `engage` facade and injected host services.
+- Commit group delivery charges in the ACK transaction. Recover caps after a
+  lost state save, avoid duplicate charges, preserve legacy counters, and charge
+  a delayed background delivery on its actual ACK day.
+- Index action receipts incrementally; rebuild after rotation, truncation, or
+  cache corruption, and replay unfinished journal lines after completion.
+- Add optional `GroupInbox(..., retention_cursor=...)`: retain all unacknowledged
+  rows and apply storage backpressure at the byte limit. Preserve legacy
+  sequences across rotation; do not consume or ACK an unfinished inbox line.
+- Preserve scene holds across daily rollover and close outbox SQLite connections
+  promptly, including on transaction failure.
+
+Migration: the first daily budget checkpoint must be durably saved before a
+send. A failed save stops delivery with the existing persistence-error fields.
+Protected inbox retention is opt-in; every writer sharing a spool must receive
+its host's same checkpoint callback. Return the minimum contiguous committed
+sequence across required consumers; callback failure blocks eviction.
+The memory engine, capture scheduler, and private/operator context remain host-owned.
+Validation: 385 synthetic tests, Python 3.10 syntax, sdist/wheel build and isolated
+wheel install/import smoke. The package remains stdlib-only.
+
 ## 0.5.0 — 2026-10-01
 
 Sync the reusable Telegram presence core with Rain 4.15.59, source commit
