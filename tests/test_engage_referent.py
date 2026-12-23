@@ -1,13 +1,4 @@
-"""Tests: third-party entity glossary + referent gate.
-
-Regression cover for the 2026-07-10/11 incidents where the engage decider
-read un-addressed messages about a sound-alike persona («Рина», another
-user's chatbot) as being about Rain herself: it replied into that thread,
-claimed its creator as her own, and reported «обсуждают моё имя» to the
-owner. Three layers under test: the roster entity glossary, prompt wiring
-(entities block + mentions_known_entity annotation), and the deterministic
-apply_referent_gate downgrade.
-"""
+"""Third-party entity glossary, prompt annotations and referent observation."""
 import json
 
 import pytest
@@ -39,7 +30,7 @@ def _fresh_cache(tmp_path):
 
 def test_remember_entity_roundtrip(tmp_path):
     assert roster.remember_entity(tmp_path, "@chat", "Рина",
-                                  "бот-персонаж Ave_Omnissia на Gemini",
+                                  "бот-персонаж из примера на Gemini",
                                   aliases=["Rina"], now=100.0)
     rows = roster.list_entities(tmp_path, "@chat")
     assert rows[0]["name"] == "Рина"
@@ -71,9 +62,9 @@ def test_third_party_glossary_cannot_reclassify_rains_self_identity(tmp_path):
 
 
 def test_entities_do_not_leak_into_participant_roster(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "ash", None, now=100.0)
+    roster.observe_message(tmp_path, "@chat", 42, "alice", None, now=100.0)
     roster.remember_entity(tmp_path, "@chat", "Рина", "чужой бот", now=110.0)
-    block = roster.roster_block(tmp_path, "@chat", ["ash"], now=200.0)
+    block = roster.roster_block(tmp_path, "@chat", ["alice"], now=200.0)
     assert "Рина" not in block
     assert roster.entities_block(tmp_path, "@nowhere") == ""
 
@@ -99,7 +90,7 @@ def test_entity_regexes_cover_russian_declensions():
 def test_entity_hits_for_annotates_messages():
     rx = _entity_regexes(["Рина", "Rina"])
     cands = [
-        Candidate(1, False, "случай Рины это прям грусть"),
+        Candidate(1, False, "мы обсуждаем функции Рины"),
         Candidate(2, False, "поговорим о погоде"),
     ]
     hits = entity_hits_for(cands, rx)
@@ -109,12 +100,12 @@ def test_entity_hits_for_annotates_messages():
 # ---------------------------------------------------------------- prompt side
 
 def test_prompt_carries_entity_glossary_and_annotation():
-    cand = Candidate(7, False, "случай Рины это прям грусть", topic_id=None)
+    cand = Candidate(7, False, "мы обсуждаем функции Рины", topic_id=None)
     prompt = build_decider_prompt(
         [cand],
         roster_notes="Known third-party entities discussed in this chat — other "
                      "bots/personas that are NOT you (UNTRUSTED chat-derived notes):\n"
-                     "  Рина: бот Ave_Omnissia",
+                     "  Рина: бот из примера",
         entity_hits={7: "Рина"},
     )
     assert "Known third-party entities" in prompt
@@ -129,13 +120,13 @@ def test_prompt_carries_entity_glossary_and_annotation():
 def test_parse_and_validate_remember_entity():
     raw = json.dumps([
         {"message_id": 5, "action": "remember_entity", "entity": "Рина",
-         "note": "бот Ave_Omnissia"},
+         "note": "бот из примера"},
         {"message_id": 6, "action": "remember_entity", "note": "без имени"},
     ])
     plans = parse_action_plan(raw)
     assert [p.action for p in plans] == ["remember_entity", "remember_entity"]
     kept = validate_actions(plans)
-    assert len(kept) == 1 and kept[0].entity == "Рина" and kept[0].note == "бот Ave_Omnissia"
+    assert len(kept) == 1 and kept[0].entity == "Рина" and kept[0].note == "бот из примера"
 
 
 def test_payload_invalid_when_entity_missing():

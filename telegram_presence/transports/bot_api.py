@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 
 from telegram_presence.content import DEFAULT_MAX_TEXT_CHUNKS, semantic_chunks
 from telegram_presence.delivery import MessageEnvelope, TransportReceipt
+from telegram_presence.rich_text import has_formatting, plain_body
 
 log = logging.getLogger(__name__)
 
@@ -72,8 +73,11 @@ class BotApiTransport:
             # can reproduce that URL and leak the credential into logs.
             log.warning("bot_api %s failed: %s", method, type(exc).__name__)
             return {}
-        if not body.get("ok"):
-            log.warning("bot_api %s not ok: %s", method, str(body)[:200])
+        if not isinstance(body, dict) or body.get("ok") is not True:
+            # Proxies can echo URLs, credentials and message bodies on error.
+            code = body.get("error_code") if isinstance(body, dict) else None
+            log.warning("bot_api %s failed (code=%s)", method,
+                        code if type(code) is int and 100 <= code <= 599 else "unknown")
             return {}
         return body
 
@@ -86,7 +90,10 @@ class BotApiTransport:
                                          "timeout": 0,
                                          "allowed_updates": ["message"]})
         written = 0
-        for upd in body.get("result") or []:
+        updates = body.get("result")
+        if not isinstance(updates, list):
+            return 0
+        for upd in updates:
             try:
                 next_offset = int(upd["update_id"]) + 1
             except (KeyError, TypeError, ValueError):
@@ -156,7 +163,8 @@ class BotApiTransport:
                 "sender_id": frm.get("id"),
                 "sender_username": frm.get("username"),
                 "sender_name": " ".join(names) or None,
-                "text": text,
+                "text": plain_body(msg),
+                "formatted": has_formatting(msg),
                 "reply_to_msg_id": reply_to,
                 "topic_id": topic_id,
                 "self_id": self._self_id,
@@ -205,8 +213,9 @@ class BotApiTransport:
         try:
             chunks = semantic_chunks(str(text), max_chunks=self._max_text_chunks) or [""]
         except ValueError:
-            log.warning("bot_api reply exceeds safe chunk bound", exc_info=True)
+            log.warning("bot_api reply exceeds safe chunk bound")
             return False
+        thread = None
         for index, chunk in enumerate(chunks):
             payload: dict = {"chat_id": peer, "text": chunk}
             if index == 0 and msg_id and int(msg_id) > 0:
@@ -214,14 +223,23 @@ class BotApiTransport:
                     "message_id": int(msg_id),
                     "allow_sending_without_reply": False,
                 }
-            if not self._call("sendMessage", payload):
+            elif thread is not None:
+                payload["message_thread_id"] = thread
+            sent = self._call("sendMessage", payload).get("result")
+            if (not isinstance(sent, dict) or type(sent.get("message_id")) is not int
+                    or sent["message_id"] <= 0):
                 return False
+            if index == 0 and len(chunks) > 1 and sent.get("is_topic_message") is True:
+                # Only a forum reply provides a topic for the remaining chunks.
+                thread = sent.get("message_thread_id")
+                if type(thread) is not int or thread <= 0:
+                    return False
         return True
 
     def do_react(self, peer: Any, msg_id: int, emoji: str) -> bool:
         payload = {"chat_id": peer, "message_id": int(msg_id),
                    "reaction": [{"type": "emoji", "emoji": str(emoji)}]}
-        return bool(self._call("setMessageReaction", payload))
+        return self._call("setMessageReaction", payload).get("result") is True
 
     def send_envelope(self, envelope: MessageEnvelope) -> TransportReceipt:
         """Send a durable envelope and return an explicit transport ACK."""

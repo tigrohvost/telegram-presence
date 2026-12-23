@@ -11,6 +11,7 @@ import json
 import threading
 import time
 import warnings
+from types import SimpleNamespace
 
 from telegram_presence import hooks
 from telegram_presence.delivery import DeliveryState, MessageEnvelope
@@ -34,19 +35,21 @@ class _FakeHttp:
         self.calls.append((url, json.loads(data.decode("utf-8")) if data else None))
         if "getUpdates" in url:
             body = {"ok": True, "result": self.updates}
+        elif "setMessageReaction" in url:
+            body = {"ok": True, "result": True}
         else:
-            body = {"ok": True, "result": {}}
+            body = {"ok": True, "result": {"message_id": 100 + len(self.calls)}}
         import io
         return io.BytesIO(json.dumps(body).encode("utf-8"))
 
 
-def _bot_update(mid, text, uid=7, username="anatoli", chat="@examplechat",
+def _bot_update(mid, text, uid=7, username="alice", chat="@examplechat",
                 topic_id=None):
     update = {
         "update_id": 1000 + mid,
         "message": {
             "message_id": mid,
-            "from": {"id": uid, "username": username, "first_name": "Anatoli"},
+            "from": {"id": uid, "username": username, "first_name": "Alice"},
             "chat": {"id": -100123, "type": "supergroup", "username": chat.lstrip("@")},
             "date": 1783590000,
             "text": text,
@@ -120,8 +123,8 @@ def test_bot_api_advances_offset_for_durable_duplicate(tmp_path, monkeypatch):
         chat="@examplechat",
         message_id=13,
         sender_id=7,
-        sender_username="anatoli",
-        sender_name="Anatoli",
+        sender_username="alice",
+        sender_name="Alice",
         text="@rain replay",
         reply_to_msg_id=None,
         self_id=None,
@@ -247,7 +250,7 @@ def test_bot_api_partial_chunk_failure_retries_whole_envelope(tmp_path):
                 body = {"ok": False, "description": "temporary"}
             else:
                 self.accepted.append(payload["text"])
-                body = {"ok": True, "result": {}}
+                body = {"ok": True, "result": {"message_id": 100 + self.send_count}}
             return io.BytesIO(json.dumps(body).encode("utf-8"))
 
     now = [0.0]
@@ -323,9 +326,11 @@ class _FakeTelethonClient:
 
     async def send_message(self, entity, text, reply_to=None):
         self.sent.append((entity, text, reply_to))
+        return SimpleNamespace(id=100 + len(self.sent))
 
     async def __call__(self, request):
         self.sent.append(("raw_request", request))
+        return True
 
 
 def test_telethon_topic_id_extraction_matches_live_bridge_contract():
@@ -465,8 +470,8 @@ def test_telethon_event_feeds_inbox(tmp_path, monkeypatch):
 
         class _Sender:
             id = 7
-            username = "anatoli"
-            first_name = "Anatoli"
+            username = "alice"
+            first_name = "Alice"
             last_name = ""
 
         class _Chat:
@@ -511,8 +516,8 @@ def test_telethon_event_can_retry_after_inbox_append_failure(tmp_path, monkeypat
 
         class _Sender:
             id = 7
-            username = "anatoli"
-            first_name = "Anatoli"
+            username = "alice"
+            first_name = "Alice"
             last_name = ""
 
         class _Chat:

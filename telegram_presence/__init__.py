@@ -45,6 +45,10 @@ remains host-owned.
 0.6.0 adds recoverable delivery budgets, indexed receipts, and optional
 consumer-protected inbox rotation, adapted from Rain 4.15.74.
 
+0.7.0 adapts Rain 4.15.348's bounded Telegram rich text, direct parent
+and retained-text evidence checks. Group context and model decisions are
+restricted to the selected chat and topic.
+
 Everything host-specific (LLM calls, Telegram I/O, persona, state store) is
 injected. Reusable outbound primitives add correlated envelopes and a durable,
 bounded-retry outbox without importing Rain or a Telegram SDK.
@@ -63,7 +67,7 @@ from telegram_presence.group_delivery import (
 from telegram_presence.outbox import DurableOutbox
 from telegram_presence.roster import entities_block, list_entities, remember_entity
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 __all__ = [
     "hooks",
     "parse_delegate_result",

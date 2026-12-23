@@ -31,6 +31,7 @@ from typing import Any, Callable, Optional
 
 from telegram_presence.content import DEFAULT_MAX_TEXT_CHUNKS, semantic_chunks
 from telegram_presence.delivery import MessageEnvelope, TransportReceipt
+from telegram_presence.rich_text import has_formatting, plain_body
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +98,8 @@ class TelethonTransport:
         """Spool one allowed-chat group message. Safe to register directly."""
         try:
             from telegram_presence.inbox import allowed_chats, chat_matches_any
+            if getattr(event, "is_private", False) or getattr(event, "is_group", None) is False:
+                return False
             chat = getattr(event, "chat", None)
             if chat is None and hasattr(event, "get_chat"):
                 chat = await event.get_chat()
@@ -118,15 +121,15 @@ class TelethonTransport:
                 sender_id=getattr(sender, "id", None),
                 sender_username=getattr(sender, "username", None),
                 sender_name=display,
-                text=(getattr(event, "raw_text", None)
-                      or getattr(msg, "message", None) or ""),
+                text=plain_body(msg) or getattr(event, "raw_text", None) or "",
+                formatted=has_formatting(msg),
                 reply_to_msg_id=getattr(msg, "reply_to_msg_id", None),
                 topic_id=_message_topic_id(msg),
                 self_id=self._self_id,
                 **telethon_attachment_metadata(msg, chat=allowed, topic_id=_message_topic_id(msg)),
             ))
-        except Exception:
-            log.warning("telethon transport ingest failed", exc_info=True)
+        except Exception as exc:
+            log.warning("telethon transport ingest failed (%s)", type(exc).__name__)
             return False
 
     # -- outbound ----------------------------------------------------------
@@ -159,14 +162,14 @@ class TelethonTransport:
             else:
                 asyncio.run(coro)
             return True
-        except Exception:
+        except Exception as exc:
             if future is not None:
                 future.cancel()
             else:
                 close = getattr(coro, "close", None)
                 if callable(close):
                     close()
-            log.warning("telethon transport send failed", exc_info=True)
+            log.warning("telethon transport send failed (%s)", type(exc).__name__)
             return False
 
     async def _reply(self, peer: Any, msg_id: int, text: str) -> None:
@@ -174,11 +177,14 @@ class TelethonTransport:
         entity = await self._client.get_entity(peer)
         reply_to = int(msg_id) if msg_id and int(msg_id) > 0 else None
         for index, chunk in enumerate(chunks):
-            await self._client.send_message(
-                entity,
-                chunk,
-                reply_to=reply_to if index == 0 else None,
-            )
+            sent = await self._client.send_message(entity, chunk, reply_to=reply_to)
+            message_id = getattr(sent, "id", None)
+            if type(message_id) is not int or message_id <= 0:
+                raise RuntimeError("missing message receipt")
+            if index == 0 and len(chunks) > 1:
+                reply_to = _message_topic_id(sent)
+                if getattr(getattr(sent, "reply_to", None), "forum_topic", False) and not reply_to:
+                    raise RuntimeError("missing forum thread receipt")
 
     def do_reply(self, peer: Any, msg_id: int, text: str) -> bool:
         return self._run(self._reply(peer, msg_id, text))
@@ -187,7 +193,9 @@ class TelethonTransport:
         if self._react_request is None:
             raise RuntimeError("no react_request factory configured")
         entity = await self._client.get_entity(peer)
-        await self._client(self._react_request(entity, int(msg_id), str(emoji)))
+        result = await self._client(self._react_request(entity, int(msg_id), str(emoji)))
+        if result is False or result is None:
+            raise RuntimeError("missing reaction receipt")
 
     def do_react(self, peer: Any, msg_id: int, emoji: str) -> bool:
         if self._react_request is None:

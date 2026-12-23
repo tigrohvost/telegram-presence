@@ -45,8 +45,20 @@ def _index_spool(spool_rows: Any) -> tuple[dict[int, dict], dict[int, list[dict]
         if not isinstance(row, dict):
             continue
         mid = _safe_int(row.get("message_id"))
-        if mid is None or not str(row.get("snippet") or "").strip():
+        if mid is None:
             continue
+        if not str(row.get("snippet") or "").strip():
+            # Preserve captionless ancestry without exposing a filename or
+            # suggesting that the decider has seen the attachment.
+            if row.get("image_present") is True:
+                marker = "[image attached]"
+            elif isinstance(row.get("document_metadata"), dict):
+                marker = "[document attached]"
+            elif row.get("formatted") is True:
+                marker = "[formatted message]"
+            else:
+                continue
+            row = dict(row, snippet=marker)
         # Reader backfills can re-observe the same Telegram message with
         # richer metadata.  The newest spool copy is the useful one; duplicate
         # rows must not crowd real turns out of the scene budget.
@@ -237,7 +249,7 @@ def _thread_text(spool_rows: Any, own_replies: Any, candidate: Any,
                 # A forum root also carries topic_id=None. If another row names
                 # its message_id as a topic, it is not general-chat context.
                 return row_topic is None and row_mid not in forum_roots
-            return row_topic == topic_id or row_mid == topic_id
+            return row_topic == topic_id or (row_topic is None and row_mid == topic_id)
         topic_spool = [
             row for row in (spool_rows or [])
             if isinstance(row, dict) and _in_topic(row)

@@ -82,6 +82,37 @@ def extract_telegram_message_ids(result: Any) -> tuple[int, ...]:
     return (parsed,) if parsed is not None else ()
 
 
+def _positive_id(value: Any) -> bool:
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return len(value) <= 19 and int(value) > 0
+    return type(value) is int and value > 0
+
+
+def _confirmed(result: Any) -> bool:
+    """Require an explicit success marker or a usable remote message ID per part."""
+    if result is True:
+        return True
+    if isinstance(result, (list, tuple)):
+        return bool(result) and all(_confirmed(part) for part in result)
+    if isinstance(result, dict):
+        flags = [result[k] for k in ("ok", "success") if k in result]
+        if any(flag is not True for flag in flags):
+            return False
+        if "result" in result and not _confirmed(result["result"]):
+            return False
+        if "message_ids" in result:
+            ids = result["message_ids"]
+            return isinstance(ids, (list, tuple)) and bool(ids) and all(map(_positive_id, ids))
+        for key in ("message_id", "id"):
+            if key in result:
+                return _positive_id(result[key])
+        return bool(flags)
+    flags = [getattr(result, k) for k in ("ok", "success") if hasattr(result, k)]
+    if flags:
+        return all(flag is True for flag in flags)
+    return _positive_id(getattr(result, "message_id", getattr(result, "id", None)))
+
+
 def resolve_transport_ack(
     submission: Any,
     *,
@@ -106,6 +137,8 @@ def resolve_transport_ack(
             raise
     if result is False or result is None:
         raise RuntimeError("transport completed without an ACK")
+    if not _confirmed(result):
+        raise RuntimeError("transport returned a negative or ambiguous ACK")
     return result
 
 
@@ -558,6 +591,8 @@ class GroupActionOutbox:
                 return {"message_ids": json.loads(row["telegram_message_ids"] or "[]")}
             if row["status"] == "dead":
                 raise GroupActionDeadLettered(self._record(row))
+            if row["status"] == "superseded":
+                raise RuntimeError("group action was superseded")
             if row["status"] == "sending":
                 raise RuntimeError("group action is already in flight")
             if float(row["next_attempt_at"]) > now:
@@ -585,7 +620,7 @@ class GroupActionOutbox:
                     "WHERE action_id=?",
                     (
                         status, now if dead else now + min(300.0, delay), now,
-                        f"{type(exc).__name__}: {exc}"[:500], action_id,
+                        type(exc).__name__[:100], action_id,
                     ),
                 )
             raise

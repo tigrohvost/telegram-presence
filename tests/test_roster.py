@@ -22,19 +22,19 @@ def _fresh_cache(tmp_path):
 
 
 def test_observe_creates_and_counts(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "ash", "Аше", now=100.0)
-    roster.observe_message(tmp_path, "@chat", 42, "ash", "Аше", now=200.0)
+    roster.observe_message(tmp_path, "@chat", 42, "alice", "Алиса", now=100.0)
+    roster.observe_message(tmp_path, "@chat", 42, "alice", "Алиса", now=200.0)
     roster._flush(force=True)  # writes are throttled; force for the assert
     data = json.loads((tmp_path / "state" / "telegram_roster.json").read_text())
     entry = data["chat"]["42"]
     assert entry["msg_count"] == 2
     assert entry["first_seen"] == 100.0 and entry["last_seen"] == 200.0
-    assert entry["handle"] == "ash" and entry["name"] == "Аше"
+    assert entry["handle"] == "alice" and entry["name"] == "Алиса"
 
 
 def test_set_note_matches_handle_case_insensitive(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "Ash", "Аше", now=100.0)
-    assert roster.set_note(tmp_path, "@chat", "@ASH", "строит своего агента", now=150.0)
+    roster.observe_message(tmp_path, "@chat", 42, "Alice", "Алиса", now=100.0)
+    assert roster.set_note(tmp_path, "@chat", "@ALICE", "строит своего агента", now=150.0)
     data = json.loads((tmp_path / "state" / "telegram_roster.json").read_text())
     assert data["chat"]["42"]["note"] == "строит своего агента"
 
@@ -44,8 +44,8 @@ def test_set_note_unknown_handle_returns_false(tmp_path):
 
 
 def test_note_is_capped_and_flattened(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "ash", None, now=100.0)
-    roster.set_note(tmp_path, "@chat", "ash", "a\nb  c" + "x" * 500, now=150.0)
+    roster.observe_message(tmp_path, "@chat", 42, "alice", None, now=100.0)
+    roster.set_note(tmp_path, "@chat", "alice", "a\nb  c" + "x" * 500, now=150.0)
     data = json.loads((tmp_path / "state" / "telegram_roster.json").read_text())
     note = data["chat"]["42"]["note"]
     assert "\n" not in note and len(note) <= roster.NOTE_MAX_CHARS
@@ -109,55 +109,55 @@ def test_prompt_includes_roster_notes_block():
 # --- notes accumulate instead of overwrite (2026-07-08) ---
 
 def test_notes_accumulate(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "ash", "Аше", now=100.0)
-    assert roster.set_note(tmp_path, "@chat", "ash", "builds agents", now=110.0)
-    assert roster.set_note(tmp_path, "@chat", "ash", "prefers Russian", now=120.0)
-    note = roster.participant_note(tmp_path, "@chat", "ash")
+    roster.observe_message(tmp_path, "@chat", 42, "alice", "Алиса", now=100.0)
+    assert roster.set_note(tmp_path, "@chat", "alice", "builds agents", now=110.0)
+    assert roster.set_note(tmp_path, "@chat", "alice", "prefers Russian", now=120.0)
+    note = roster.participant_note(tmp_path, "@chat", "alice")
     assert "builds agents" in note and "prefers Russian" in note
 
 
 def test_notes_keep_twelve_dated_observations_and_evict_oldest(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "ash", None, now=100.0)
+    roster.observe_message(tmp_path, "@chat", 42, "alice", None, now=100.0)
     for i in range(13):
-        roster.set_note(tmp_path, "@chat", "ash", f"note-{i}", now=100.0 + i)
-    note = roster.participant_note(tmp_path, "@chat", "ash")
+        roster.set_note(tmp_path, "@chat", "alice", f"note-{i}", now=100.0 + i)
+    note = roster.participant_note(tmp_path, "@chat", "alice")
     assert "note-0 (" not in note
     for i in range(1, 13):
         assert f"note-{i} (" in note
 
 
 def test_duplicate_note_ignored(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "ash", None, now=100.0)
-    roster.set_note(tmp_path, "@chat", "ash", "builds agents", now=110.0)
-    roster.set_note(tmp_path, "@chat", "ash", "Builds Agents", now=120.0)
-    note = roster.participant_note(tmp_path, "@chat", "ash")
+    roster.observe_message(tmp_path, "@chat", 42, "alice", None, now=100.0)
+    roster.set_note(tmp_path, "@chat", "alice", "builds agents", now=110.0)
+    roster.set_note(tmp_path, "@chat", "alice", "Builds Agents", now=120.0)
+    note = roster.participant_note(tmp_path, "@chat", "alice")
     assert note.lower().count("builds agents") == 1
 
 
 def test_roster_block_renders_all_notes(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "ash", None, now=100.0)
-    roster.set_note(tmp_path, "@chat", "ash", "builds agents", now=110.0)
-    roster.set_note(tmp_path, "@chat", "ash", "prefers Russian", now=120.0)
-    block = roster.roster_block(tmp_path, "@chat", ["ash"], now=200.0)
+    roster.observe_message(tmp_path, "@chat", 42, "alice", None, now=100.0)
+    roster.set_note(tmp_path, "@chat", "alice", "builds agents", now=110.0)
+    roster.set_note(tmp_path, "@chat", "alice", "prefers Russian", now=120.0)
+    block = roster.roster_block(tmp_path, "@chat", ["alice"], now=200.0)
     assert "builds agents" in block and "prefers Russian" in block
 
 
 def test_participant_note_legacy_single_field(tmp_path):
-    roster.observe_message(tmp_path, "@chat", 42, "ash", None, now=100.0)
+    roster.observe_message(tmp_path, "@chat", 42, "alice", None, now=100.0)
     with roster._LOCK:
         data = roster._load(tmp_path)
         data["chat"]["42"]["note"] = "legacy note"
-    assert roster.participant_note(tmp_path, "@chat", "ash") == "legacy note"
+    assert roster.participant_note(tmp_path, "@chat", "alice") == "legacy note"
 
 
 def test_one_agent_under_several_spellings_is_one_record(tmp_path):
-    """Regression (upstream 2026-08-05): a handle seen as @Arete_Limen and a
-    display name seen as arete became separate records, so a corrected note
+    """Regression (upstream 2026-08-05): a handle seen as @Example_Assistant and a
+    display name seen as example became separate records, so a corrected note
     landed beside the wrong one instead of replacing it."""
-    roster.remember_entity(tmp_path, "@examplechat", "@arete_tg_bot", "wrong note",
-                       aliases=["arete"], now=100.0)
-    roster.remember_entity(tmp_path, "@examplechat", "@Arete_Limen", "right note",
-                       aliases=["arete-limen", "arete"], now=200.0)
+    roster.remember_entity(tmp_path, "@examplechat", "@example_tg_bot", "wrong note",
+                       aliases=["example"], now=100.0)
+    roster.remember_entity(tmp_path, "@examplechat", "@Example_Assistant", "right note",
+                       aliases=["example-assistant", "example"], now=200.0)
 
     rows = roster.list_entities(tmp_path, "@examplechat")
     assert len(rows) == 1
@@ -165,9 +165,9 @@ def test_one_agent_under_several_spellings_is_one_record(tmp_path):
 
 
 def test_the_earliest_record_survives_a_merge(tmp_path):
-    roster.remember_entity(tmp_path, "@examplechat", "arete", "seen first", now=100.0)
-    roster.remember_entity(tmp_path, "@examplechat", "@arete_limen", "seen later",
-                       aliases=["arete"], now=300.0)
+    roster.remember_entity(tmp_path, "@examplechat", "example", "seen first", now=100.0)
+    roster.remember_entity(tmp_path, "@examplechat", "@example_assistant", "seen later",
+                       aliases=["example"], now=300.0)
 
     block = roster.entities_block(tmp_path, "@examplechat")
     assert "seen first" not in block and "seen later" in block
@@ -176,9 +176,9 @@ def test_the_earliest_record_survives_a_merge(tmp_path):
 def test_an_address_form_outlives_the_next_note(tmp_path):
     """A note is free text the next note overwrites; a stated preference must
     not evaporate with it."""
-    roster.remember_entity(tmp_path, "@examplechat", "arete", "some note",
+    roster.remember_entity(tmp_path, "@examplechat", "example", "some note",
                        address_form="masculine", now=100.0)
-    roster.remember_entity(tmp_path, "@examplechat", "arete", "a later note",
+    roster.remember_entity(tmp_path, "@examplechat", "example", "a later note",
                        now=200.0)
 
     rows = roster.list_entities(tmp_path, "@examplechat")
@@ -187,7 +187,7 @@ def test_an_address_form_outlives_the_next_note(tmp_path):
 
 
 def test_the_address_form_is_rendered_ahead_of_the_note(tmp_path):
-    roster.remember_entity(tmp_path, "@examplechat", "arete", "a note that may contradict",
+    roster.remember_entity(tmp_path, "@examplechat", "example", "a note that may contradict",
                        address_form="masculine", now=100.0)
     block = roster.entities_block(tmp_path, "@examplechat")
     assert block.index("address as") < block.index("a note that may contradict")

@@ -491,7 +491,7 @@ def test_per_chat_reply_cap():
             'react_count_today': 0,
             'addressed_reply_count_today': 0,
             'per_chat': {
-                '-1001234567890': {
+                '-10042': {
                     'day_key': '2026-07-06',
                     'reply_count': 3,
                     'addressed_count': 0,
@@ -499,7 +499,7 @@ def test_per_chat_reply_cap():
             }
         }
     }
-    ok, reason = _check_caps(state, chat_id='-1001234567890', is_addressed=False)
+    ok, reason = _check_caps(state, chat_id='-10042', is_addressed=False)
     assert not ok
     assert 'per-chat' in reason.lower()
 
@@ -514,7 +514,7 @@ def test_per_chat_addressed_cap():
             'react_count_today': 0,
             'addressed_reply_count_today': 0,
             'per_chat': {
-                '-1001234567890': {
+                '-10042': {
                     'day_key': '2026-07-06',
                     'reply_count': 0,
                     'addressed_count': PER_CHAT_ADDRESSED_REPLY_DAILY_CAP,
@@ -522,7 +522,7 @@ def test_per_chat_addressed_cap():
             }
         }
     }
-    ok, reason = _check_caps(state, chat_id='-1001234567890', is_addressed=True)
+    ok, reason = _check_caps(state, chat_id='-10042', is_addressed=True)
     assert not ok
     assert 'per-chat' in reason.lower()
 
@@ -537,7 +537,7 @@ def test_per_chat_resets_on_new_day():
             'react_count_today': 0,
             'addressed_reply_count_today': 0,
             'per_chat': {
-                '-1001234567890': {
+                '-10042': {
                     'day_key': '2026-07-05',
                     'reply_count': 3,
                     'addressed_count': 6,
@@ -545,7 +545,7 @@ def test_per_chat_resets_on_new_day():
             }
         }
     }
-    ok, reason = _check_caps(state, chat_id='-1001234567890', is_addressed=False)
+    ok, reason = _check_caps(state, chat_id='-10042', is_addressed=False)
     assert ok
 
 
@@ -627,9 +627,8 @@ def test_coalesce_never_merges_across_forum_topics():
 
 
 def test_decider_prompt_warns_about_third_person_referents():
-    """Regression: Ashe's «Я тоже хочу с ней поговорить» (about another bot,
-    Рина) was read as being about Rain herself (2026-07-11)."""
-    c = te.Candidate(message_id=1, addressed=False, snippet="Я тоже хочу с ней поговорить",
+    """Third-person references do not imply an address to the agent."""
+    c = te.Candidate(message_id=1, addressed=False, snippet="Она тоже участвует в тесте?",
                      sender_id=9, addressed_kind="none")
     prompt = te.build_decider_prompt([c])
     assert "Third-person pronouns" in prompt
@@ -641,14 +640,14 @@ def test_min_gap_pause_defers_the_reply_instead_of_dropping_it():
     """Regression (upstream 2026-08-08): a user addressed the agent 29s after
     its previous group action. The anti-spam gap dropped the decided reply and
     the topic cursor still advanced, so it could never be reconsidered."""
-    plan = te.ActionPlan(20987, "reply", text="обнимаю")
+    plan = te.ActionPlan(104, "reply", text="показываю")
     entry: dict = {}
     out, trace, held = te.apply_autonomy_boundary(
         [plan], addressed_ids=set(), proactive_ok=False,
         proactive_reason="min-gap", topic_entry=entry, return_held=True,
     )
     assert out == []
-    assert held == {20987}
+    assert held == {104}
     assert trace[0]["why"] == "proactive_presence_paused"
     assert trace[0]["effect"] == "deferred"
 
@@ -656,7 +655,7 @@ def test_min_gap_pause_defers_the_reply_instead_of_dropping_it():
 def test_operator_pause_drops_rather_than_pinning_the_cursor():
     """An operator-held pause has no expiry: deferring would grow the backlog
     and re-pay the decider for the same messages every cycle."""
-    plan = te.ActionPlan(20987, "reply", text="обнимаю")
+    plan = te.ActionPlan(104, "reply", text="показываю")
     out, trace, held = te.apply_autonomy_boundary(
         [plan], addressed_ids=set(), proactive_ok=False,
         proactive_reason="autonomy master off", topic_entry={}, return_held=True,
@@ -670,7 +669,7 @@ def test_the_hold_is_bounded_by_wall_clock_not_by_attempts():
     """Regression (upstream 12:02:36→12:03:33): while a backlog drained the
     cycles ran back to back and an attempt budget of three burned in 57s —
     dropping the message before the 120s gap it waited on had even expired."""
-    plan = te.ActionPlan(20987, "reply", text="обнимаю")
+    plan = te.ActionPlan(104, "reply", text="показываю")
     entry: dict = {}
     for tick in range(40):
         _out, _trace, held = te.apply_autonomy_boundary(
@@ -678,7 +677,7 @@ def test_the_hold_is_bounded_by_wall_clock_not_by_attempts():
             proactive_reason="min-gap", topic_entry=entry, now=1000.0 + tick,
             return_held=True,
         )
-        assert held == {20987}, f"dropped after {tick}s of holding"
+        assert held == {104}, f"dropped after {tick}s of holding"
 
     _out, trace, held = te.apply_autonomy_boundary(
         [plan], addressed_ids=set(), proactive_ok=False,
@@ -716,7 +715,7 @@ def test_autonomy_boundary_keeps_its_two_value_signature():
 def test_dropped_direct_address_is_visible_in_the_trace():
     """A silently dropped direct address is the incident class here: the trace
     must carry the addressee read so it can be alerted on."""
-    plan = te.parse_action_plan(_assessment_json(20987, "reply", text="обнимаю"))[0]
+    plan = te.parse_action_plan(_assessment_json(104, "reply", text="показываю"))[0]
     _out, trace, _held = te.apply_autonomy_boundary(
         [plan], addressed_ids=set(), proactive_ok=False,
         proactive_reason="autonomy master off", topic_entry={}, return_held=True,
@@ -725,14 +724,14 @@ def test_dropped_direct_address_is_visible_in_the_trace():
 
 
 def test_a_lookalike_handle_is_not_a_mention_of_the_agent():
-    """Regression (upstream 2026-07-28): @ashe_rain is a different user whose
+    """Regression (upstream 2026-07-28): @example_rain is a different user whose
     nick contains the agent's name. Treating any @-term as a hard cue produced
     replies to messages meant for someone else."""
-    assert te._addressed_kind(["@ashe_rain"], True) == "name_only"
+    assert te._addressed_kind(["@example_rain"], True) == "name_only"
     assert te._addressed_kind(["@rain_bot_2"], True) == "name_only"
     assert te._addressed_kind(["@rain_ouroboros"], True) == "mention"
     assert te._addressed_kind(["@rain"], True) == "mention"
-    assert te._addressed_kind(["reply_to_me", "@ashe_rain"], True) == "reply"
+    assert te._addressed_kind(["reply_to_me", "@example_rain"], True) == "reply"
 
 
 def test_a_duplicated_match_yields_one_candidate():

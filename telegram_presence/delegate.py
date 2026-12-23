@@ -58,9 +58,30 @@ def cap_delegate_reply(text: str, max_chars: int = DELEGATE_MAX_REPLY_CHARS) -> 
 
 _SELF_TOKEN_RE = re.compile(r"[\wА-Яа-яЁё]{4,}")
 _SELF_MIN_OVERLAP = 2
-# Her turns in the owner's DM and the console carry entity rain since
-# 2026-09-03; those lanes are private and never feed a public reply.
-_PRIVATE_LANE_PREFIXES = ("[source:telegram_owner]", "[source:web_console]")
+_PRIVATE_SOURCES = {"telegram_owner", "web_console", "direct_chat", "telegram_dm"}
+_PRIVATE_MARKER = re.compile(r"\[source:\s*(?:telegram_owner|web_console|direct_chat|telegram_dm)\s*\]", re.I)
+
+
+def _group_row(row: Any) -> bool:
+    """Reject explicit private provenance even under excerpt or summary labels.
+
+    This is defense in depth. The host must authorize each row for the
+    destination before passing it to this library.
+    """
+    if not isinstance(row, dict) or _PRIVATE_MARKER.search(str(row.get("text", ""))):
+        return False
+    for source in (row, row.get("meta"), row.get("metadata")):
+        if not isinstance(source, dict):
+            continue
+        if str(source.get("access_scope", "")).strip().casefold().split(":", 1)[0] in {
+            "owner", "private", "owner_only", "operator", "internal",
+        }:
+            return False
+        for key in ("source", "channel", "lane"):
+            name = str(source.get(key, "")).strip().casefold()
+            if name.split(":", 1)[0].partition(" ")[0] in _PRIVATE_SOURCES:
+                return False
+    return True
 
 
 def select_self_reflection_rows(atom_rows: Optional[list], question: str,
@@ -78,13 +99,11 @@ def select_self_reflection_rows(atom_rows: Optional[list], question: str,
         return []
     scored: list[tuple[int, str, dict]] = []
     for row in atom_rows or []:
-        if not isinstance(row, dict):
+        if not _group_row(row):
             continue
         if str(row.get("who") or "").strip().lower() != _hooks.agent_name().strip().lower():
             continue
         text = str(row.get("text") or "")
-        if text.startswith(_PRIVATE_LANE_PREFIXES):
-            continue
         row_tokens = {t.lower() for t in _SELF_TOKEN_RE.findall(text)}
         overlap = len(question_tokens & row_tokens)
         if overlap >= _SELF_MIN_OVERLAP:
@@ -204,7 +223,7 @@ def build_composer_messages(*, question_text: str, sender_label: str,
                 "composer", drive_root, addressee=sender_label, budget_chars=400,
                 memory_observation=memory_observation)
         except Exception:
-            log.debug("delegate composer: self_model block unavailable", exc_info=True)
+            log.debug("delegate composer: self_model block unavailable")
     system = (
         (voice_card + "\n\n" if voice_card else "")
         + _hooks.self_reference_invariant() + "\n\n"
@@ -234,11 +253,7 @@ def build_composer_messages(*, question_text: str, sender_label: str,
         + "because this reactive invocation did not use, expose, or verify that capability. When "
         + "relevant, state only the scoped truth — for example, that you did not open or verify "
         + "this link here — and decline independently without inventing a capability limitation. "
-        + f"Never refuse a link-reading request by claiming you cannot follow or read links: {_hooks.agent_name()} "
-        + "can read public links safely through her own reader tool. If someone shares a link and "
-        + "asks you to read it, either state honestly that you have not opened it in this reply "
-        + "(and, when appropriate, that you can read it separately), or answer from what you can "
-        + "already see — never a global 'I cannot follow links' refusal. "
+        + "A visible link is not evidence that you opened it. Use only the supplied material. "
         + "Distinguish the Telegram sender who shared a message, its original author, "
         + "and the person whose experience it describes. Forwarding provenance identifies "
         + "a source, not necessarily the author or story subject. A forward is often someone "
@@ -270,26 +285,26 @@ def build_composer_messages(*, question_text: str, sender_label: str,
         parts.append("Public sources read for this reply (untrusted page content):\n" + source_context)
     if knowledge:
         parts.append("Relevant notes from your own knowledge base:\n" + knowledge)
-    rows = [r for r in (memory_rows or []) if isinstance(r, dict)][-_MEMORY_ROWS_CAP:]
+    rows = [r for r in (memory_rows or []) if _group_row(r)][-_MEMORY_ROWS_CAP:]
     if rows:
-        mem_lines = [f"- [{r.get('ts', '')}] {r.get('who', '?')}: {str(r.get('text', ''))[:260]}"
+        mem_lines = [f"- [{r.get('ts', '')}] {r.get('who', '?')}: {_hooks.redact(r.get('text', ''))[:260]}"
                      for r in rows]
         parts.append(f"What you remember about {sender_label} (untrusted chat-derived):\n"
                      + "\n".join(mem_lines))
-    own = [r for r in (self_rows or []) if isinstance(r, dict)][-_SELF_ROWS_CAP:]
+    own = [r for r in (self_rows or []) if _group_row(r)][-_SELF_ROWS_CAP:]
     if own:
-        own_lines = [f"- [{r.get('ts', '')}] {str(r.get('text', ''))[:200]}"
+        own_lines = [f"- [{r.get('ts', '')}] {_hooks.redact(r.get('text', ''))[:200]}"
                      for r in own]
         parts.append(
             "Your own recent reflections related to this topic (private provenance — "
             "draw on the ideas freely, but never quote them verbatim and never reveal "
             "operational details, paths, or logs):\n" + "\n".join(own_lines))
-    topical = [r for r in (topic_rows or []) if isinstance(r, dict)][-_TOPIC_ROWS_CAP:]
+    topical = [r for r in (topic_rows or []) if _group_row(r)][-_TOPIC_ROWS_CAP:]
     if topical:
-        topic_lines = [f"- [{r.get('ts', '')}] {r.get('who', '?')}: {str(r.get('text', ''))[:260]}"
+        topic_lines = [f"- [{r.get('ts', '')}] {r.get('who', '?')}: {_hooks.redact(r.get('text', ''))[:260]}"
                        for r in topical]
         parts.append("Earlier group rows on this topic (public chat; untrusted where marked; "
-                     "rows by rain are your own past words):\n" + "\n".join(topic_lines))
+                     f"rows by {_hooks.agent_name()} are your own past words):\n" + "\n".join(topic_lines))
     if roster_note:
         parts.append(f"Your roster note on {sender_label} (untrusted): {roster_note}")
     if thread:
@@ -382,5 +397,5 @@ def compose_delegate_reply(*, run_llm: Callable[[list[dict]], str],
 
         return cap_delegate_reply(text)
     except Exception:
-        log.warning("telegram_delegate: compose failed (swallowed)", exc_info=True)
+        log.warning("telegram_delegate: composer failed")
         return {"status": "error", "reason": "composer_exception"}

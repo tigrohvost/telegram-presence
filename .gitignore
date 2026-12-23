@@ -5,3 +5,19 @@ dist/
 build/
 .pytest_cache/
 .venv/
+
+# Private host configuration, Telegram sessions and runtime data
+.env
+.env.*
+!.env.example
+*.session*
+*.key
+*.pem
+*.jsonl
+*.log
+*.sqlite*
+*.db
+*.db-*
+state/
+data/
+logs/

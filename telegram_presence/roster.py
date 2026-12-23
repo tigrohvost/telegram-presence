@@ -21,6 +21,8 @@ import threading
 import time
 from typing import Any, Optional
 
+from .hooks import redact
+
 log = logging.getLogger(__name__)
 
 ROSTER_REL = pathlib.Path("state") / "telegram_roster.json"
@@ -144,7 +146,7 @@ def set_note(data_root: Any, chat: Any, handle: str, note: str,
     The legacy single ``note`` field mirrors the newest note for old readers.
     Returns True when a participant matched."""
     handle = str(handle or "").strip().lstrip("@").lower()
-    note = " ".join(str(note or "").split())[:NOTE_MAX_CHARS]
+    note = " ".join(redact(note).split())[:NOTE_MAX_CHARS]
     if not handle or not note:
         return False
     if now is None:
@@ -255,11 +257,8 @@ def roster_block(data_root: Any, chat: Any, handles: Optional[list[str]] = None,
 
 # --- Third-party entities (bots/personas discussed in the chat, NOT the agent) ---
 #
-# Participants above are people who SEND messages; entities are things people
-# talk ABOUT: other bots, fictional personas, projects with names. The source
-# agent kept self-attributing threads about a sound-alike persona («Рина» vs
-# her own name Рейн, 2026-07-10/11) because nothing durable told the decider
-# that such names belong to someone else — this glossary closes that gap.
+# A per-chat glossary keeps references to other bots, fictional personas
+# and projects distinct from the current speaker and the configured agent.
 
 ENTITIES_KEY = "__entities__"
 MAX_ENTITIES_PER_CHAT = 30
@@ -267,7 +266,7 @@ ENTITY_ALIASES_MAX = 6
 
 
 def _norm_entity(value: Any) -> str:
-    """Compare handles the way a reader does: @Arete_Limen is arete-limen."""
+    """Compare handles the way a reader does: @Example_Assistant is example-assistant."""
     return re.sub(r"[\s_\-@]+", "", str(value or "").casefold())
 
 
@@ -326,8 +325,9 @@ def remember_entity(data_root: Any, chat: Any, name: str, note: str,
     live: upstream an agent asked to be addressed in the masculine, and the only
     durable statement the composer saw was a note that used the feminine.
     """
-    name = " ".join(str(name or "").split())[:60]
-    note = " ".join(str(note or "").split())[:NOTE_MAX_CHARS]
+    name = " ".join(redact(name).split())[:60]
+    aliases = [redact(a) for a in (aliases or [])]
+    note = " ".join(redact(note).split())[:NOTE_MAX_CHARS]
     if not name or not note or _is_self_name(name):
         return False
     if now is None:
@@ -371,7 +371,7 @@ def remember_entity(data_root: Any, chat: Any, name: str, note: str,
             # silently drop a preference someone asked for.
             if str(address_form or "").strip():
                 entry["address_form"] = " ".join(
-                    str(address_form).split())[:ADDRESS_FORM_MAX_CHARS]
+                    redact(address_form).split())[:ADDRESS_FORM_MAX_CHARS]
             entry["last_seen"] = now
             if len(ent_map) > MAX_ENTITIES_PER_CHAT:
                 victims = sorted(ent_map.items(), key=lambda kv: kv[1].get("last_seen") or 0)

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.0 — 2026-12-23
+
+Selected changes from Rain 4.15.348, source revision
+`2423b0a7326ba9d72c9bfdd23b6bd8eca429e221`.
+
+- Add a bounded, offline rich-text renderer for both Telegram adapters.
+  Separate visible addressing text from quote bodies, hidden links and markup.
+- Pass formatted and incomplete messages to the composer. Preserve direct
+  parent identity, captions and burst completeness across the inbox and scene.
+  A complete addressed message can contribute up to 2,000 decider characters.
+- Enforce chat, topic, parent and batch boundaries. Ignore decisions for
+  messages outside the batch, including IDs belonging to another topic.
+- Reject negative group ACKs, superseded sends and malformed Bot API results.
+  Require concrete message receipts from both adapters and keep continuation
+  chunks in the forum topic identified by the first receipt.
+  Avoid recording response bodies and sender exceptions in diagnostics.
+- Exclude private source markers from group memory rows and cover credentials
+  in quoted assignments, authorization headers and Telegram bot URLs.
+  Replace identifying fixture details with synthetic examples.
+
+Hosts should provide a composer for formatted messages and validate original
+sources before passing evidence. An unavailable source defers that reply.
+The existing at-least-once retry semantics and Python 3.10+ support remain.
+
 ## 0.6.0 — 2026-10-03
 
 Port reusable delivery and retention changes from Rain 4.15.74, source commit

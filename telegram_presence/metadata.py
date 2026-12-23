@@ -23,12 +23,14 @@ def forward_metadata(value):
     if not isinstance(value, dict) or value.get("is_forwarded") is not True:
         return None
     kind = value.get("source_type")
+    if not isinstance(kind, str):
+        kind = "unknown"
     source_id = value.get("source_id")
     return {
         "is_forwarded": True,
         "source_type": kind if kind in {"user", "channel", "chat", "hidden", "unknown"} else "unknown",
-        "source_id": source_id if (type(source_id) is int and source_id != 0
-                                    and (kind in {"channel", "chat"} or source_id > 0)) else None,
+        "source_id": source_id if (type(source_id) is int and source_id != 0 and (
+            kind in {"channel", "chat"} or (kind == "user" and source_id > 0))) else None,
         "source_name": _text(value.get("source_name"), 128) or None,
     }
 
@@ -37,7 +39,8 @@ def scoped_media_reference(value, *, chat, message_id, topic_id, image_present):
     if (image_present is not True or not isinstance(value, dict)
             or value.get("transport") != "telegram" or value.get("chat") != str(chat)
             or type(value.get("message_id")) is not int or value["message_id"] != message_id
-            or value.get("topic_id") != topic_id
+            or value.get("topic_id") != topic_id or type(value.get("topic_id")) is not type(topic_id)
+            or not isinstance(value.get("media_kind"), str)
             or value.get("media_kind") not in {"photo", "image_document"}
             or type(value.get("media_id")) is not int or value["media_id"] <= 0):
         return None

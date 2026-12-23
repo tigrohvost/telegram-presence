@@ -238,7 +238,7 @@ def apply_action_plans(
                 continue
             if p.action in ("reply", "react", "notify_owner"):
                 status = "failed"
-            log.warning("telegram_engage: action apply failed", exc_info=True)
+            log.warning("telegram_engage: action apply failed (%s)", type(exc).__name__)
 
         finally:
             outcomes.append(ActionDelivery(

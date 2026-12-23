@@ -51,19 +51,19 @@ def test_flat_scene_includes_other_speakers_for_pronoun_resolution():
 
 def test_unaddressed_reply_scene_carries_the_rina_correction_chain():
     spool = [
-        _row(14357, 1, "Как-то печально за Рину", 100, username="ashe"),
-        _row(14359, 1, "я не про тебя, а про чатбота Асуры", 110,
-             username="ashe", reply_to=14358, topic_id=14357),
-        _row(14373, 2, "она почему-то её имя принимает за обращение к себе", 120,
-             username="asura", reply_to=14359, topic_id=14357),
+        _row(21, 1, "Обсудим Рину", 100, username="alice"),
+        _row(23, 1, "я не про тебя, а про тестового бота", 110,
+             username="alice", reply_to=22, topic_id=21),
+        _row(24, 2, "понятно, это тестовый бот", 120,
+             username="bob", reply_to=23, topic_id=21),
     ]
     scene = build_threads(
-        spool, [], [SceneCandidate(14373, sender_id=2, addressed=False,
-                                   topic_id=14357, ts=120)],
-    )[14373]
-    assert "печально за Рину" in scene  # thread root has topic_id=None
+        spool, [], [SceneCandidate(24, sender_id=2, addressed=False,
+                                   topic_id=21, ts=120)],
+    )[24]
+    assert "Обсудим Рину" in scene  # thread root has topic_id=None
     assert "не про тебя" in scene
-    assert "user=@ashe" in scene and "reply_to_mid=14358" in scene
+    assert "user=@alice" in scene and "reply_to_mid=22" in scene
 
 
 def test_scene_never_leaks_future_turns_into_the_decision():
@@ -298,7 +298,7 @@ def test_strict_social_contract_requires_exact_unique_coverage():
 def test_optional_memory_is_a_side_effect_of_one_social_assessment():
     raw = _assessment(
         1, "reply", memory={
-            "kind": "entity", "entity": "Рина", "note": "Отдельный чатбот Асуры",
+            "kind": "entity", "entity": "Рина", "note": "Отдельный пример чатбота",
         },
     )
     assert te._action_plan_payload_valid(

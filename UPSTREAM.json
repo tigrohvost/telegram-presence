@@ -1,39 +1,42 @@
 {
   "upstream": "Rain / Ouroboros",
-  "version": "4.15.74",
-  "commit": "69b8a79e9641344a1c3f00a35d441d0d9e22d828",
-  "snapshot_date": "2026-10-03",
-  "package_version": "0.6.0",
+  "version": "4.15.348",
+  "commit": "2423b0a7326ba9d72c9bfdd23b6bd8eca429e221",
+  "snapshot_date": "2026-12-23",
+  "package_version": "0.7.0",
   "source_sha256": {
+    "ouroboros/memory/group_context.py": "5fe2109498206538b5fc639ffe0e97da355c3644b124fb5d3de83d989998a59e",
     "ouroboros/memory/group_events.py": "60511bf0f3dec2ef5f837c20111d8123f144811fbc27e28cf71e7f8174635e87",
     "ouroboros/telegram_roster.py": "fd19b5f1ada7d50cbfc0d2b34d9dd867800f7dd7c280fd5948f5de4bf9170f37",
     "ouroboros/telegram_sources.py": "067255193131f51790ef1f3cbd72b2befe0f96ccd120158902395eefcf1bafe9",
     "supervisor/engage_autonomy.py": "1e1025543d0da74053009dd77c7795d1e0337af9481ca76289a46559fcfe1b6c",
     "supervisor/engage_budget.py": "a2d0f60d26dba61d1337b271fdca344239ca30c8b321dccc95c3283ed9a4802b",
-    "supervisor/engage_candidates.py": "a852c777b99e20074448f33249099b3b62910f84a9e6a8903572e399c29beb22",
+    "supervisor/engage_candidates.py": "6fd4941bd79e9beb0a91297e2dde655d9402f3aa9dc78d9dfa45d858c752abf6",
     "supervisor/engage_contract_repair.py": "eb78dca2278c749af7fd8d9530f16f720a281ee1b4f13615fc1570e5a271dc0d",
-    "supervisor/engage_contracts.py": "8c311860f9f9bdd578be15fc35799170a5859e3d01fa91d4e7a388097a39a7de",
-    "supervisor/engage_decider_protocol.py": "379f192acbd78a2f3abfdaa5b362fadb2b113b3ea65f9d427154b5a1c79c5cf0",
-    "supervisor/engage_delivery.py": "0651291763b93f3eff504843f94b86c563ade325354a565ccc23c71cd9af269f",
-    "supervisor/engage_ledger.py": "fcd4479e6df3678596a22d542ea132294061cf2411f97c39759ea3a889048f41",
-    "supervisor/engage_limits.py": "d6d6aeac9fc6a9311586d96d98a38154e6b30825fc00f82496a60bd2964f2bdd",
-    "supervisor/engage_policy.py": "3f3e478474890ea5419f7957d5ad5ae90104ab5209dc96a543b15fd7ebede5cb",
-    "supervisor/engage_receipt_index.py": "f5280e119aec9fcf5672133737d3b57606287ae9d38cb3fb0dda7fd1dbbd5150",
-    "supervisor/engage_receipts.py": "04a05ee61dc267f1ca425413b7ebbd79aec92dae2cd8035a98bac475958474f7",
+    "supervisor/engage_contracts.py": "f09673b8ba4ed1e85fa73783cbd1f7644a14c80a72def29ae76cafb40261c740",
+    "supervisor/engage_decider_protocol.py": "118af88849f22873f4e997578d773de53812851bd974c1d7fc0df2c024c23266",
+    "supervisor/engage_delivery.py": "f3e937fee95a009945832cee793e273a3dc9431b41a012ac0f391e246ea7d61a",
+    "supervisor/engage_ledger.py": "66245565e9062c0277881a3154eedb1e5b7af5aa8ac463aef84714c6c020c471",
+    "supervisor/engage_limits.py": "c848d643b6892da1cc981775fd530a2d46d1a08ee8e325724060dced2ae7454a",
+    "supervisor/engage_policy.py": "a7a50cb6c21adb49ee1d5956d987ba3f2c0b8a59a6e8f375b59f54b4eaf0b277",
+    "supervisor/engage_receipt_index.py": "c5a37dae045f6a550fda4692a469a1af498fc2eb7fdbca65529b913210c74c7f",
+    "supervisor/engage_receipts.py": "37927f516514562f90fb9235fd630354a4fbb4d0ae42e8169c4505d91a365a98",
     "supervisor/engage_register.py": "0bb890693d97d15f4cf0b01f49dfd8990dbdac1cd7d07d08d9deb91aefc436dd",
     "supervisor/engage_scene_hold.py": "b522bde0404827302d63a4ff64bbb839f65c56b8d341a93b741de690d516a4ba",
     "supervisor/engage_state.py": "2dc80b0526a27d4a2c0dac558fbd9c3fb9a6043e5ad97b4933d40b800e34e3fb",
-    "supervisor/telegram_delegate.py": "771d2b4722d629f22c8e5550b538690c382210eb455a54a1067332ede0f87314",
-    "supervisor/telegram_document_reader.py": "8b8ffc549fa237c68a8973e37fa333f63657855f8477fc7489052b6a2b34185c",
-    "supervisor/telegram_engage.py": "873157e81092110a7523cd486b28fae1ee1d3e684ef9a5889123caab59cc1a90",
+    "supervisor/telegram_delegate.py": "004d48ccf2131c6390b7a2f75505df887a9e3050f8af1614604e01e59505d2eb",
+    "supervisor/telegram_delivery.py": "a81a591f2ebaa3df1d698f50119063890adbc8cfc03a6b8b3586ab6c9925ff6a",
+    "supervisor/telegram_document_reader.py": "3703c76f2eb9cd3cbcabf9ab684f24bf97b2930dc0a228816da070d55bf5fab0",
+    "supervisor/telegram_engage.py": "f0a4f4bff5b8fdc3473c71d158da1fc642d463e7e28498c64a3098ae6fc4c243",
     "supervisor/telegram_engage_schema.py": "de9898b9cea6a6bac94c0dbc2782b8e67c15023cab56cd802453a5e6ead90b2b",
-    "supervisor/telegram_group_delivery.py": "14b2472e2f59d935e3c3bb5c75a73a20f33822f78c8e83f80d37dae1be75effd",
-    "supervisor/telegram_group_inbox.py": "76daaedaa08499194f90bb9003731feedee9d50ac11ceff9c290bae2ddccd7f0",
-    "supervisor/telegram_image_context.py": "570dbff9b1493ef64da42319b8b16180bf04e7cd7253e4306155f8e65f181f95",
-    "supervisor/telegram_reply_resolution.py": "131e481160fafa036f9025167b6f73ac830a0d2893a3d4f9957251b9617c7c04",
-    "supervisor/telegram_text_context.py": "f9e7bc3fdadb1700f9ab962afd0d35cc9191b18cda57a003ecb8766d32fc372f",
-    "supervisor/telegram_thread.py": "3d98b1adbe457b026e860c727b3460ae4ce53e44b594f0ee2e7247e01c97320d",
-    "supervisor/telegram_user.py": "8603f7ed540c4359a138ea88c62796f80bc824bb01428758e8714155fc3f7b2e",
+    "supervisor/telegram_group_delivery.py": "6883af43a0e10045574e3b677627d35efd71500f069a2fba913570af960f9153",
+    "supervisor/telegram_group_inbox.py": "a41d5037312e60a0972eef39f7480e7bb6f0dca0996b628c4646584f5bbda4d8",
+    "supervisor/telegram_image_context.py": "d1e83fc4ca034c6f58572cdb4d16108bf6cd2d74359f4d951ad9dd69eec2bbe1",
+    "supervisor/telegram_reply_resolution.py": "c11719e6f2bab26a9dfb726a1b53e29543f89169c65c9ca01eaa1a15659c037d",
+    "supervisor/telegram_rich_text.py": "27671ed44d48a83fb32119734ec7364aee181ded8444b28925365c022a7be9b9",
+    "supervisor/telegram_text_context.py": "67c8b632472a7f94125840e3fca5a7bfbbe448593120c11ef938d0379746076b",
+    "supervisor/telegram_thread.py": "3f9ef349f983bf8f259dbae8151ff9ce897f261d9298ea6fb3421e4cf3ecb24d",
+    "supervisor/telegram_user.py": "4cb9ca707742a2904955363a6cb47f5ae67fb179138625af97105ac81d7bb6cd",
     "tests/test_engage_budget_recovery.py": "04f520763ede6c9391de6d5e13b1da488bd32ae0bfc98c406721910094f00149",
     "tests/test_engage_delivery_results.py": "8984cfb16a38c2fee5e2d8e50e6977d2ae48aaef0e1e020ad58838cf5f8b3acd",
     "tests/test_engage_receipt_index.py": "a1490e444b7f7951004f09cf5a485c2a598e408e0d2a395e05e683622bb58d1b",
@@ -41,8 +44,12 @@
     "tests/test_engage_unblock.py": "e45aae2884716a234971e0e5ef2499e899aa1ab6eceeb90353a8ceebebb1abf8",
     "tests/test_telegram_audit_own_sent_rows.py": "80f35378bb20730009d47a08947671bfb8979a70635a320f02b9714dbcc17f0d",
     "tests/test_telegram_audit_parent_document.py": "e10f28fa2ae372344739c30090f25b65fa828dc7ce18d2f0197040af58d54cde",
-    "tests/test_telegram_delegate.py": "08f4a9695f326cbc54285132ec2222a57a8a888e803c5e5b01eeba281ae28943",
-    "tests/test_telegram_forward_provenance.py": "3d60119bc5249ef220730309ca8c03edff48ec167263dc0a4bb1d8f7b2bba294"
+    "tests/test_telegram_delegate.py": "2e2c999dfaf5695a521df55dad6ca7022ba0cda522388d3eaa174eb7c6b14746",
+    "tests/test_telegram_forward_provenance.py": "3d60119bc5249ef220730309ca8c03edff48ec167263dc0a4bb1d8f7b2bba294",
+    "tests/test_telegram_group_evidence_routing.py": "622e168630f262d7e6c129f8f0b49599e926d7f0e342ce2ca3dfee789d822922",
+    "tests/test_telegram_memory_boundary.py": "b7bf141d00983fc3d34994c2477c269ed725ec3d1e9ed5d83571d76784c826ec",
+    "tests/test_telegram_rich_boundaries.py": "b13cf523d43c09ef449736e5cfd0ba32cd22dfee5668ae7393295803be4ff2ab",
+    "tests/test_telegram_rich_text.py": "55d8eb4f94265f43551e1953e0b1fe27836303ecbff0ca3d37dee8a417f351bb"
   },
   "module_sources": {
     "engage.py": [
@@ -59,7 +66,8 @@
       "supervisor/engage_state.py"
     ],
     "delegate.py": [
-      "supervisor/telegram_delegate.py"
+      "supervisor/telegram_delegate.py",
+      "ouroboros/memory/group_context.py"
     ],
     "roster.py": [
       "ouroboros/telegram_roster.py"
@@ -84,13 +92,15 @@
     "evidence.py": [
       "supervisor/telegram_image_context.py",
       "supervisor/telegram_document_reader.py",
-      "supervisor/telegram_text_context.py"
+      "supervisor/telegram_text_context.py",
+      "supervisor/telegram_reply_resolution.py"
     ],
     "inbox.py": [
       "supervisor/telegram_group_inbox.py"
     ],
     "group_delivery.py": [
-      "supervisor/telegram_group_delivery.py"
+      "supervisor/telegram_group_delivery.py",
+      "supervisor/telegram_delivery.py"
     ],
     "engage_budget.py": [
       "supervisor/engage_budget.py"
@@ -112,6 +122,9 @@
     ],
     "engage_receipts.py": [
       "supervisor/engage_receipts.py"
+    ],
+    "rich_text.py": [
+      "supervisor/telegram_rich_text.py"
     ]
   },
   "adaptations": [
@@ -123,7 +136,10 @@
     "Port reusable delivery/receipt/ledger changes; keep the standalone planning facade instead of mirroring every upstream scheduler split.",
     "Consumer-protected inbox retention uses an optional injected durable cursor, replacing the upstream private memory sleep-state dependency. Without it, bounded recent-history retention remains compatible.",
     "Keep Python 3.10-compatible corrupt-cache recovery and the inbox-style non-Unix single-process locking fallback; explicitly close SQLite outbox connections after transactions.",
-    "Memory capture, semantic retrieval, operator-private routing, and live runtime maintenance remain host-owned; this release does not embed Rain memory or its scheduler."
+    "Source hashes identify the reference tree for this selective port. They are not checksums of the public modules or a claim of runtime parity.",
+    "The host owns memory capture, retrieval, final audience checks, source refetch, attachment parsing, operator access and scheduling. No host session or runtime is imported.",
+    "Port the bounded MTProto and Bot API rich-text renderer and direct parent requests. Preserve the preview for legacy, unaddressed or incomplete rows. Only addressed text with a complete receipt can expand to 2,000 characters in the decider.",
+    "Filter candidate scope, keep only assessed batch IDs, mask credentials in diagnostics and reject negative transport receipts. The public outboxes retain their existing at-least-once retry model."
   ],
   "test_sources": [
     "tests/test_engage_register.py",
@@ -134,6 +150,10 @@
     "tests/test_telegram_audit_parent_document.py",
     "tests/test_engage_budget_recovery.py",
     "tests/test_engage_receipt_index.py",
-    "tests/test_engage_delivery_results.py"
+    "tests/test_engage_delivery_results.py",
+    "tests/test_telegram_group_evidence_routing.py",
+    "tests/test_telegram_rich_text.py",
+    "tests/test_telegram_rich_boundaries.py",
+    "tests/test_telegram_memory_boundary.py"
   ]
 }

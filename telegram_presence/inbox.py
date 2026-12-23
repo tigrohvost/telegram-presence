@@ -96,7 +96,11 @@ def matched_terms(text: str | None, names: tuple[str, ...] | None = None) -> lis
             if key not in seen and pattern.search(text):
                 found.append(label)
                 seen.add(key)
+    # An explicit empty tuple historically requests just the built-in inflections.
+    roots = {term.casefold().strip() for term in (names or INFLECTED_ROOTS)}
     for root in INFLECTED_ROOTS:
+        if root not in roots:
+            continue
         label = _inflected_label(text or "", root)
         if label is not None and label.casefold() not in seen:
             found.append(label)
@@ -339,7 +343,8 @@ class GroupInbox:
                     original_chars_hint: Optional[int] = None,
                     image_present: bool = False, media_reference: Optional[dict] = None,
                     document_metadata: Optional[dict] = None,
-                    forward_metadata: Optional[dict] = None) -> bool:
+                    forward_metadata: Optional[dict] = None,
+                    formatted: bool = False) -> bool:
         """Spool one group message. Returns True when a row was written."""
         return self.ingest_message(
             chat=chat,
@@ -358,6 +363,7 @@ class GroupInbox:
             original_chars_hint=original_chars_hint,
             image_present=image_present, media_reference=media_reference,
             document_metadata=document_metadata, forward_metadata=forward_metadata,
+            formatted=formatted,
         ).written
 
     def ingest_message(self, *, chat: str, message_id: int, sender_id: Optional[int],
@@ -372,7 +378,8 @@ class GroupInbox:
                        original_chars_hint: Optional[int] = None,
                        image_present: bool = False, media_reference: Optional[dict] = None,
                        document_metadata: Optional[dict] = None,
-                       forward_metadata: Optional[dict] = None) -> InboxAddResult:
+                       forward_metadata: Optional[dict] = None,
+                       formatted: bool = False) -> InboxAddResult:
         """Spool one message and expose whether a transport may ACK it.
 
         The seen-id cache is updated only after the jsonl row has been flushed
@@ -447,14 +454,17 @@ class GroupInbox:
                 "document_metadata": metadata.document_metadata(document_metadata),
                 "forward_metadata": metadata.forward_metadata(forward_metadata),
             })
+            if formatted is True:
+                row["formatted"] = True
+            if full_text_complete is False or original_chars > len(normalized_text):
+                row["full_text_complete"] = False
             if addressed and truncated:
-                # Progressive disclosure: the light decider sees only
-                # ``snippet``; the deep composer can recover the explicit
+                # The decider can read a bounded excerpt of an addressed
                 # question without retaining full unaddressed group chatter.
                 row["full_text"] = normalized_text[:MAX_ADDRESSED_FULL_TEXT_CHARS]
                 row["full_text_complete"] = (
                     len(normalized_text) <= MAX_ADDRESSED_FULL_TEXT_CHARS
-                    and full_text_complete is not False
+                    and full_text_complete is not False and original_chars == len(normalized_text)
                 )
             try:
                 appended = self._append(row)

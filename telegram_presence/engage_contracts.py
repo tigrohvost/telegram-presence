@@ -32,6 +32,10 @@ class Candidate:
     media_reference: Optional[dict[str, Any]] = None
     document_metadata: Optional[dict[str, Any]] = None  # untrusted attachment metadata, never content
     forward_metadata: Optional[dict[str, Any]] = None  # forwarding source, not proof of authorship
+    formatted: bool = False
+    full_text_complete: Optional[bool] = None
+    parent_text_requested: bool = False
+    parent_sender_id: Optional[int] = None
 
 
 @dataclass

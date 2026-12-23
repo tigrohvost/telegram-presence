@@ -426,13 +426,13 @@ def test_inbox_captures_sender_username_and_name(tmp_path):
     inbox = GroupInbox(tmp_path)
     inbox.add_message(chat="@examplechat", message_id=1, sender_id=7,
                       text="@rain_ouroboros hi", reply_to_msg_id=None, self_id=9,
-                      sender_username="@RealHandle", sender_name="Ashe Display")
+                      sender_username="@ExampleHandle", sender_name="Example Display")
     inbox.add_message(chat="@examplechat", message_id=2, sender_id=8,
                       text="@rain_ouroboros yo", reply_to_msg_id=None, self_id=9,
                       sender_username=None, sender_name="No Handle Guy")
     rows = {r["message_id"]: r for r in inbox.pending(after_ts=0.0)}
-    assert rows[1]["sender_username"] == "RealHandle"   # @ stripped
-    assert rows[1]["sender_name"] == "Ashe Display"
+    assert rows[1]["sender_username"] == "ExampleHandle"   # @ stripped
+    assert rows[1]["sender_name"] == "Example Display"
     assert rows[2]["sender_username"] is None
     assert rows[2]["sender_name"] == "No Handle Guy"
 
@@ -460,12 +460,12 @@ def test_own_message_registry_survives_a_fresh_process(tmp_path):
     """Regression (upstream 2026-08-08): the registry of the agent's own group
     messages lived only in memory, so a restart erased its authorship and a
     reply to its own message arrived as a bare-name cue instead of a reply."""
-    GroupInbox(tmp_path).remember_own_message("@examplechat", 20984)
+    GroupInbox(tmp_path).remember_own_message("@examplechat", 103)
 
     fresh = GroupInbox(tmp_path)
     assert fresh.add_message(
-        chat="@examplechat", message_id=20987, sender_id=401773235,
-        text="Рейн! Обниматься го!", reply_to_msg_id=20984, self_id=99,
+        chat="@examplechat", message_id=104, sender_id=7,
+        text="Рейн, покажи пример", reply_to_msg_id=103, self_id=99,
     ) is not None
     assert "reply_to_me" in _last_spool_row(tmp_path)["matched_terms"]
 
@@ -498,12 +498,12 @@ def test_delivered_group_reply_registers_its_own_message_id(tmp_path):
     from telegram_presence.group_delivery import GroupActionOutbox
 
     box = GroupActionOutbox(tmp_path)
-    action = box.enqueue("@examplechat", 20983, "reply", "привет")
-    box.deliver(action.action_id, lambda *_args: SimpleNamespace(message_id=20984))
+    action = box.enqueue("@examplechat", 102, "reply", "привет")
+    box.deliver(action.action_id, lambda *_args: SimpleNamespace(message_id=103))
 
     assert GroupInbox(tmp_path).add_message(
-        chat="@examplechat", message_id=20987, sender_id=401773235,
-        text="Рейн! Обниматься го!", reply_to_msg_id=20984, self_id=99,
+        chat="@examplechat", message_id=104, sender_id=7,
+        text="Рейн, покажи пример", reply_to_msg_id=103, self_id=99,
     ) is not None
     assert "reply_to_me" in _last_spool_row(tmp_path)["matched_terms"]
 
@@ -516,11 +516,11 @@ def test_a_reaction_ack_never_claims_someone_elses_message(tmp_path):
     from telegram_presence.group_delivery import GroupActionOutbox
 
     box = GroupActionOutbox(tmp_path)
-    action = box.enqueue("@examplechat", 20983, "react", "👍")
-    box.deliver(action.action_id, lambda *_args: SimpleNamespace(message_id=20983))
+    action = box.enqueue("@examplechat", 102, "react", "👍")
+    box.deliver(action.action_id, lambda *_args: SimpleNamespace(message_id=102))
 
     assert GroupInbox(tmp_path).add_message(
-        chat="@examplechat", message_id=20990, sender_id=7,
-        text="а это уже чужая ветка", reply_to_msg_id=20983, self_id=99,
+        chat="@examplechat", message_id=105, sender_id=7,
+        text="а это уже чужая ветка", reply_to_msg_id=102, self_id=99,
     ) is not None
     assert "reply_to_me" not in _last_spool_row(tmp_path)["matched_terms"]

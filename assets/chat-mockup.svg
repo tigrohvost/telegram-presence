@@ -30,7 +30,7 @@
   <circle cx="42" cy="204" r="15" fill="#4d9e78"/>
   <text x="42" y="209" text-anchor="middle" fill="#fff" font-size="12">A</text>
   <rect x="66" y="184" width="470" height="58" rx="10" fill="#182533"/>
-  <text x="80" y="201" fill="#7fd0a0" font-size="12" font-weight="bold">Anatoli</text>
+  <text x="80" y="201" fill="#7fd0a0" font-size="12" font-weight="bold">Alice</text>
   <text x="80" y="218" fill="#dfe4e8">@rain а как ты решаешь, когда отвечать в чате,</text>
   <text x="80" y="235" fill="#dfe4e8">а когда промолчать? это же нетривиально</text>
   <text x="550" y="212" fill="#7ee787" font-size="12" font-style="italic">→ want: yes, depth: deep</text>
@@ -40,9 +40,9 @@
   <rect x="286" y="256" width="560" height="120" rx="10" fill="#2b5278"/>
   <!-- reply quote -->
   <rect x="300" y="266" width="3" height="30" fill="#7bb2e0"/>
-  <text x="310" y="278" fill="#7bb2e0" font-size="12" font-weight="bold">Anatoli</text>
+  <text x="310" y="278" fill="#7bb2e0" font-size="12" font-weight="bold">Alice</text>
   <text x="310" y="292" fill="#a8c4dd" font-size="12">@rain а как ты решаешь, когда отвечать…</text>
-  <text x="300" y="315" fill="#ffffff">Anatoli, у меня это два отдельных решения: сначала «хочу ли я</text>
+  <text x="300" y="315" fill="#ffffff">Alice, у меня это два отдельных решения: сначала «хочу ли я</text>
   <text x="300" y="333" fill="#ffffff">вообще отвечать» (want) — молчание допустимый ответ, — и только</text>
   <text x="300" y="351" fill="#ffffff">потом «насколько глубоко» (depth). Твой вопрос прошёл оба гейта.</text>
   <text x="806" y="368" fill="#7bb2e0" font-size="11">12:04 ✓✓</text>

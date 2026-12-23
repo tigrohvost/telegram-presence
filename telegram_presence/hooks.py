@@ -29,6 +29,16 @@ DEFAULT_NAME_TERMS = ("rain", "rain_ouroboros", "рейн", "рэйн", "ourobor
 # anchors on the prefixes: json.dumps renders a real newline as a literal
 # backslash-n, gluing the previous character to the token so \b never fires.
 _SECRET_RES = [
+    # Handle quoted credentials before shorter rules can expose the remainder
+    # of a multi-word secret. An unfinished string ends at the line boundary.
+    re.compile(
+        r"""(?i)["']?(?:token|api[_-]?key|access[_-]?key|private[_-]?key|bot[_-]?token|"""
+        r"""password|passphrase|secret|authorization)["']?\s*[:=]\s*"""
+        r'(?:"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=[\r\n]|\Z))'
+        r"|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=[\r\n]|\Z))"
+        r'|(?:(?:basic|bearer)[ \t]+)?[^\s,;]+)'
+    ),
+    re.compile(r"(?<![0-9])[0-9]{5,16}:[A-Za-z0-9_-]{30,}"),  # Telegram bot token, including URL paths
     re.compile(r"(?:ghp|gho|ghs|ghr|github_pat)_[A-Za-z0-9_]{10,}"),
     re.compile(r"am_[A-Za-z0-9]{2}_[A-Za-z0-9]{20,}"),
     re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
@@ -138,17 +148,21 @@ def load_voice_card(drive_root: Any) -> str:
 def sanitize_outward(text: str) -> str:
     """Host gate for outward-facing text (leak/markup stripping)."""
     try:
-        return str(_outward_sanitizer(str(text or "")))
+        value = _outward_sanitizer(str(text or ""))
+        return value if isinstance(value, str) else ""
     except Exception:
-        return str(text or "")
+        # A failed host gate cannot authorize the unfiltered original.
+        return ""
 
 
 def redact(text: str) -> str:
     """Secret-like token redaction for spooled snippets and logs."""
     try:
-        return str(_redactor(str(text or "")))
+        value = _redactor(str(text or ""))
+        return value if isinstance(value, str) else ""
     except Exception:
-        return _default_redact(text)
+        # The default rules cannot reproduce custom privacy requirements.
+        return ""
 
 
 def self_reference_invariant() -> str:

@@ -27,7 +27,7 @@ from typing import Any, Callable, List, Optional
 from functools import partial
 from .hooks import render_candidate_interlocutor_contexts
 
-from . import hooks as _hooks
+from . import hooks as _hooks, metadata
 from .delegate import cap_delegate_reply
 from .inbox import canonical_chat_peer
 
@@ -66,6 +66,7 @@ from .engage_limits import (
     ENGAGE_DECIDER_CALLS_PER_CHAT,
     ENGAGE_DECIDER_CALLS_PER_CYCLE,
     ENGAGE_DECIDER_CANDIDATES_PER_CALL,
+    ENGAGE_DECIDER_FULL_TEXT_CHARS,
     ENGAGE_TOPIC_INVALID_MAX_ATTEMPTS,
     ENGAGE_WAIT_MAX_ATTEMPTS,
     ENGAGE_MIN_GAP_SECONDS,
@@ -160,7 +161,7 @@ def _addressed_kind(matched_terms: Any, addressed: bool) -> str:
     third-person name mention more cautiously than an @tag or a reply to her.
 
     A @-term is only a mention if the handle (without @) is one of SELF_HANDLES.
-    @ashe_rain is NOT a mention of Rain — it is a mention of a different user
+    @example_rain is NOT a mention of Rain — it is a mention of a different user
     whose nick happens to contain 'self'.
     """
     terms = [str(t).lower() for t in (matched_terms or [])]
@@ -172,7 +173,7 @@ def _addressed_kind(matched_terms: Any, addressed: bool) -> str:
             handle = t.lstrip("@")
             if handle in _self_handles():
                 return "mention"
-            # @ashe_rain, @rain_bot_2, etc. — NOT a mention of Rain
+            # @example_rain, @rain_bot_2, etc. — NOT a mention of Rain
     if terms:
         return "name_only"
     return "name_only" if addressed else "none"
@@ -196,28 +197,31 @@ def _candidate_from_row(m: Any, addressed: bool, self_id: Optional[int], id2user
         return None
     mid = m.get("message_id")
     snippet = _sanitize(m.get("snippet", ""))
-    if not isinstance(mid, int) or _is_slash_command(snippet):
+    if type(mid) is not int or mid < 0 or _is_slash_command(snippet):
         return None
     terms = m.get("matched_terms") or []
     reply_to_me = "reply_to_me" in [str(t).lower() for t in terms]
     rt_id = m.get("reply_to_msg_id")
-    reply_to_username = id2user.get(rt_id) if isinstance(rt_id, int) else None
     try:
         original_chars = max(0, int(m.get("original_chars") or len(snippet)))
     except (TypeError, ValueError):
         original_chars = len(snippet)
     try:
         topic_id = int(m["topic_id"]) if m.get("topic_id") is not None else None
-    except (TypeError, ValueError):
-        topic_id = None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(m.get("topic_id"), bool) or (topic_id is not None and topic_id <= 0):
+        return None
+    rt_id = rt_id if type(rt_id) is int and rt_id > 0 and rt_id != mid else None
+    reply_to_username = id2user.get((topic_id, rt_id)) if rt_id is not None else None
     try:
         spool_seq = int(m["spool_seq"]) if m.get("spool_seq") is not None else None
     except (TypeError, ValueError):
         spool_seq = None
     return Candidate(
         mid, addressed, snippet, m.get("sender_id"), from_me=False,
-        sender_username=_clean_handle(m.get("sender_username")),
-        sender_name=(str(m.get("sender_name")) if m.get("sender_name") else None),
+        sender_username=_clean_handle(_sanitize(m.get("sender_username"))),
+        sender_name=(_sanitize(m.get("sender_name")) if m.get("sender_name") else None),
         addressed_kind=_addressed_kind(terms, addressed),
         mentions_other=_mentions_other(snippet),
         reply_to_username=reply_to_username,
@@ -231,18 +235,14 @@ def _candidate_from_row(m: Any, addressed: bool, self_id: Optional[int], id2user
         reply_to_message_id=rt_id if isinstance(rt_id, int) else None,
         mentioned_handles=_mentioned_handles(snippet),
         image_present=m.get("image_present") is True,
-        media_reference=(dict(m["media_reference"])
-                         if (m.get("image_present") is True
-                             and isinstance(m.get("media_reference"), dict)
-                             and m["media_reference"].get("transport") == "telegram"
-                             and m["media_reference"].get("chat") == chat
-                             and m["media_reference"].get("topic_id") == topic_id
-                             and m["media_reference"].get("message_id") == mid)
-                         else None),
-        document_metadata=(dict(m["document_metadata"])
-                           if isinstance(m.get("document_metadata"), dict) else None),
-        forward_metadata=(dict(m["forward_metadata"])
-                          if isinstance(m.get("forward_metadata"), dict) else None),
+        formatted=m.get("formatted") is True,
+        full_text_complete=(m.get("full_text_complete")
+                            if type(m.get("full_text_complete")) is bool else None),
+        media_reference=metadata.scoped_media_reference(
+            m.get("media_reference"), chat=chat, topic_id=topic_id, message_id=mid,
+            image_present=m.get("image_present")),
+        document_metadata=metadata.document_metadata(m.get("document_metadata")),
+        forward_metadata=metadata.forward_metadata(m.get("forward_metadata")),
     )
 
 
@@ -250,22 +250,41 @@ def candidates_from_packet(packet: dict, chat: str = "") -> List["Candidate"]:
     if not isinstance(packet, dict) or packet.get("status") != "ok":
         return []
     self_id = _packet_self_id(packet)
-    raw_all = (packet.get("matches") or []) + (packet.get("recent") or [])
+    # Message IDs and reply targets are local to a chat. Older readers may
+    # supply an unlabelled packet, but two chat scopes cannot share an ID map.
+    rows = [(row, addressed) for key, addressed in (("matches", True), ("recent", False))
+            for row in packet.get(key) or [] if isinstance(row, dict)]
+    requested = canonical_chat_peer(chat)
+    declared = canonical_chat_peer(packet.get("chat"))
+    if requested and declared and requested != declared:
+        return []
+    scope = requested or declared
+    if not scope:
+        scopes = {canonical_chat_peer(row.get("chat")) for row, _ in rows}
+        if len(scopes) > 1:
+            return []
+        scope = next(iter(scopes), "")
+    chat = chat or scope
+    rows = [(row, addressed) for row, addressed in rows
+            if canonical_chat_peer(row.get("chat")) in ("", scope)]
     id2user: dict = {}
-    for it in raw_all:
-        if isinstance(it, dict) and isinstance(it.get("message_id"), int):
-            handle = _clean_handle(it.get("sender_username"))
-            if handle:
-                id2user[it["message_id"]] = handle
-    out: list["Candidate"] = []
+    for row, _ in rows:
+        mid = row.get("message_id")
+        if type(mid) is not int or mid <= 0:
+            continue
+        try:
+            topic = int(row["topic_id"]) if row.get("topic_id") is not None else None
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if isinstance(row.get("topic_id"), bool) or (topic is not None and topic <= 0):
+            continue
+        handle = _clean_handle(_sanitize(row.get("sender_username")))
+        if handle:
+            id2user[(topic, mid)] = handle
+    out: list[Candidate] = []
     seen: set[int] = set()
-    for m in packet.get("matches") or []:
-        c = _candidate_from_row(m, True, self_id, id2user, chat)
-        if c is not None and c.message_id not in seen:
-            out.append(c)
-            seen.add(c.message_id)
-    for r in packet.get("recent") or []:
-        c = _candidate_from_row(r, False, self_id, id2user, chat)
+    for row, addressed in rows:
+        c = _candidate_from_row(row, addressed, self_id, id2user, chat)
         if c is not None and c.message_id not in seen:
             out.append(c)
             seen.add(c.message_id)
@@ -304,6 +323,11 @@ def coalesce_candidates(candidates: List[Candidate],
         last = group[-1]
         strongest = max(group, key=lambda c: _KIND_RANK.get(c.addressed_kind, 0))
         anchor = strongest if _KIND_RANK.get(strongest.addressed_kind, 0) > 0 else last
+        joined = " ⏎ ".join(c.full_text or c.snippet for c in group if c.full_text or c.snippet)
+        # Judge each member before joining. Separators can conceal a missing tail.
+        complete = all(c.full_text_complete is not False
+                       and (not c.truncated or bool(c.full_text))
+                       and len(c.full_text or c.snippet) >= c.original_chars for c in group)
         merged = Candidate(
             anchor.message_id,
             any(c.addressed for c in group),
@@ -317,9 +341,8 @@ def coalesce_candidates(candidates: List[Candidate],
                                     if c.reply_to_username), None),
             reply_to_me=any(c.reply_to_me for c in group),
             ts=last.ts,
-            full_text=(" ⏎ ".join(
-                (c.full_text or c.snippet) for c in group if c.full_text or c.snippet
-            ))[:4096],
+            full_text=joined[:4096],
+            full_text_complete=complete and len(joined) <= 4096,
             truncated=any(c.truncated for c in group),
             original_chars=sum(max(c.original_chars, len(c.snippet)) for c in group),
             topic_id=last.topic_id,
@@ -338,7 +361,7 @@ def coalesce_candidates(candidates: List[Candidate],
         group.clear()
 
     for cand in ordered:
-        if (cand.from_me or cand.sender_id is None or cand.image_present
+        if (cand.from_me or cand.sender_id is None or cand.image_present or cand.formatted
                 or cand.document_metadata is not None):
             _flush_group()
             out.append(cand)
@@ -370,7 +393,9 @@ def coalesce_candidates(candidates: List[Candidate],
         )
         if (group
                 and group[-1].sender_id == cand.sender_id
+                and canonical_chat_peer(group[-1].chat) == canonical_chat_peer(cand.chat)
                 and group[-1].topic_id == cand.topic_id
+                and group[-1].reply_to_message_id == cand.reply_to_message_id
                 and not group[-1].forward_metadata
                 and not cand.forward_metadata
                 and same_floor
@@ -454,6 +479,18 @@ def entity_hits_for(candidates: list, regexes: list) -> dict[int, str]:
                 hits[c.message_id] = name
                 break
     return hits
+
+
+def _decider_text(c: Candidate) -> tuple[str, bool]:
+    """Show bounded retained text and signal only omissions in the shown portion."""
+    # Retain preview-only behavior for old readers without a completeness
+    # receipt and for any explicitly incomplete or unaddressed message.
+    show_retained = c.addressed and c.full_text_complete is True and len(c.full_text) > len(c.snippet)
+    full = c.full_text if show_retained else c.snippet
+    shown = full[:ENGAGE_DECIDER_FULL_TEXT_CHARS]
+    partial = (len(shown) < len(full) or c.full_text_complete is False
+               or c.original_chars > len(shown) or (c.truncated and not show_retained))
+    return shown, partial
 
 
 def build_decider_prompt(candidates: list[Candidate], own_recent: Optional[list] = None,
@@ -656,6 +693,7 @@ def build_decider_prompt(candidates: list[Candidate], own_recent: Optional[list]
         )
     lines.append("Candidate messages (chronological):")
     for c in sorted(candidates, key=lambda x: (x.topic_id or 0, x.message_id)):
+        shown_text, partial = _decider_text(c)
         frm = ("@" + c.sender_username) if c.sender_username else (c.sender_name or "?")
         reply_to = "YOU" if c.reply_to_me else (("@" + c.reply_to_username) if c.reply_to_username else None)
         row = {
@@ -665,19 +703,17 @@ def build_decider_prompt(candidates: list[Candidate], own_recent: Optional[list]
                              "reply_to_message_id": c.reply_to_message_id,
                              "mentioned_handles": list(c.mentioned_handles),
                              "mentions_other": c.mentions_other},
-            "text": c.snippet,
+            "text": shown_text,
             "image_present": c.image_present,
-            "media_reference": (dict(c.media_reference)
-                                if (c.image_present and isinstance(c.media_reference, dict)
-                                    and c.media_reference.get("transport") == "telegram"
-                                    and c.media_reference.get("chat") == c.chat
-                                    and c.media_reference.get("topic_id") == c.topic_id
-                                    and c.media_reference.get("message_id") == c.message_id)
-                                else None),
+            "media_reference": metadata.scoped_media_reference(
+                c.media_reference, chat=c.chat, topic_id=c.topic_id, message_id=c.message_id,
+                image_present=c.image_present),
             "document_present": c.document_metadata is not None,
-            "document_metadata": c.document_metadata,
-            "forward_metadata": c.forward_metadata,
+            "document_metadata": metadata.document_metadata(c.document_metadata),
+            "forward_metadata": metadata.forward_metadata(c.forward_metadata),
         }
+        if c.formatted:
+            row["formatted"] = True
         if c.topic_id is not None:
             row["topic_id"] = c.topic_id
         merged_others = [m for m in c.merged_message_ids if m != c.message_id]
@@ -686,7 +722,7 @@ def build_decider_prompt(candidates: list[Candidate], own_recent: Optional[list]
         hit = (entity_hits or {}).get(c.message_id)
         if hit:
             row["mentions_known_entity"] = hit
-        if c.truncated:
+        if partial:
             row["truncated"] = True
             row["original_chars"] = c.original_chars
         saved_context = (interlocutor_context or {}).get(c.message_id)
@@ -755,22 +791,22 @@ def parse_action_plan(raw: str) -> "list[ActionPlan]":
         self_is_addressee = str(item.get("self_is_addressee") or "").strip().lower()
         memory = item.get("memory") if isinstance(item.get("memory"), dict) else {}
         memory_kind = str(memory.get("kind") or "").strip().lower()
-        memory_entity = str(memory.get("entity") or "").strip()[:60]
-        memory_note = str(memory.get("note") or "").strip()[:200]
+        memory_entity = _sanitize(memory.get("entity")).strip()[:60]
+        memory_note = _sanitize(memory.get("note")).strip()[:200]
         plans.append(ActionPlan(mid, action,
                                 text=sanitize_owner_facing_text(_sanitize(item.get("text", ""))),
                                 emoji=str(item.get("emoji") or "").strip(),
-                                reason=str(item.get("reason") or "").strip()[:200],
-                                note=(memory_note or str(item.get("note") or "").strip()[:200]),
+                                reason=_sanitize(item.get("reason")).strip()[:200],
+                                note=(memory_note or _sanitize(item.get("note")).strip()[:200]),
                                 want=want if want in ("yes", "no") else "",
                                 depth=(
                                     depth if depth in ("quick", "deep")
                                     else ("deep" if action == "delegate" else "")
                                 ),
-                                entity=(memory_entity or str(item.get("entity") or "").strip()[:60]),
-                                referent=str(item.get("referent") or "").strip()[:80],
+                                entity=(memory_entity or _sanitize(item.get("entity")).strip()[:60]),
+                                referent=_sanitize(item.get("referent")).strip()[:80],
                                 addressed_to=(addressed_to if addressed_to in ADDRESSEE_CLASSES else ""),
-                                addressed_to_entity=str(item.get("addressed_to_entity") or "").strip()[:80],
+                                addressed_to_entity=_sanitize(item.get("addressed_to_entity")).strip()[:80],
                                 self_is_addressee=(
                                     self_is_addressee
                                     if self_is_addressee in TERNARY_READS else ""
@@ -800,8 +836,7 @@ def _action_plan_payload_valid(
     Telegram spool cursor.
 
     ``error_out``, when passed, receives one short content-free reason for the
-    first rejected condition (ids, fields, sizes — never message text); a bare
-    False left the 2026-08-18 quarantine of topic 898 undiagnosable.
+    first rejected condition (ids, fields and sizes).
 
     The prompt necessarily exposes non-candidate ids (scene, later_context,
     burst members under a merged anchor). A row mapping through
@@ -827,7 +862,7 @@ def _action_plan_payload_valid(
             errors.append(f"non_integer_message_id:idx={index}")
             return False
         if action not in valid_actions:
-            errors.append(f"unknown_action:mid={message_id}:action={action[:24]}")
+            errors.append(f"unknown_action:mid={message_id}")
             return False
         from_alias = bool(merged_aliases) and message_id in merged_aliases
         if from_alias:
@@ -1013,20 +1048,10 @@ def apply_autonomy_boundary(plans: list[Any], *, addressed_ids: set[int],
     outward actions. Semantic perception is never used as a hidden permission
     bit and bare-name cues are not privileged.
 
-    A pause that expires by itself — the anti-spam min-gap — holds the message
-    for reconsideration instead of discarding it. Dropping also let the topic
-    cursor advance, so a direct address that landed inside the gap was lost for
-    good: Ashe addressed Rain 29s after her previous group reply on 2026-08-08
-    and the answer never happened. An operator-held pause has no expiry, so
-    deferring there would grow an unbounded backlog and re-pay the decider for
-    the same messages every cycle — that case still drops.
-
-    The hold is bounded in wall-clock, not in attempts. An attempt budget looked
-    equivalent and was not: while a backlog drains, cycles run back to back, so
-    three attempts burned in 57 seconds and dropped the message before the
-    120-second gap it was waiting on had even expired (observed 2026-08-08
-    12:02:36 → 12:03:33). Time is what the pause is made of, so time is what
-    bounds the wait.
+    A temporary anti-spam pause holds the action for reconsideration.
+    An operator pause drops it to avoid repeatedly processing the backlog.
+    Bound the hold by elapsed time because a busy loop can exhaust an
+    attempt limit within a single pause.
     """
     if proactive_ok:
         if isinstance(topic_entry, dict):
@@ -1828,7 +1853,7 @@ def _run_chat_pass(
                 )
             )
         except Exception:
-            log.warning("telegram_engage: topic decider failed", exc_info=True)
+            log.warning("telegram_engage: topic decider failed")
             raw = ""
         topic_message_ids = {c.message_id for c in topic_candidates if not c.from_me}
         burst_aliases = {int(m): c.message_id for c in topic_candidates
@@ -1880,12 +1905,17 @@ def _run_chat_pass(
         entry.pop("retry_not_before_ts", None)
         entry["updated_ts"] = float(now)
         topic_status[batch_key] = "valid"
-        topic_plans = parse_action_plan(raw or "")
-        for plan in topic_plans:
+        # Validation permits extra scene IDs as observations only. Filter here,
+        # before any trace or side effect, even if another batch shares this chat.
+        topic_plans = []
+        seen_in_batch = set()
+        for plan in parse_action_plan(raw or ""):
             plan.message_id = burst_aliases.get(plan.message_id, plan.message_id)
-            candidate = cand_by_id.get(plan.message_id)
-            if candidate:
-                plan.chat_id = candidate.chat
+            if plan.message_id not in topic_message_ids or plan.message_id in seen_in_batch:
+                continue
+            seen_in_batch.add(plan.message_id)
+            plan.chat_id = cand_by_id[plan.message_id].chat
+            topic_plans.append(plan)
         raw_rows.extend({
             "mid": plan.message_id,
             "action": plan.action,
@@ -1997,7 +2027,7 @@ def _run_chat_pass(
                     fresh_packet = fetch_candidates(drive_root) or {}
             if not isinstance(fresh_packet, dict) or fresh_packet.get("status") != "ok":
                 raise RuntimeError("fresh conversation snapshot unavailable")
-            fresh_candidates = candidates_from_packet(fresh_packet)
+            fresh_candidates = candidates_from_packet(fresh_packet, chat=chat)
             newer = []
             for candidate in fresh_candidates:
                 if packet_snapshot_seq is not None and candidate.spool_seq is not None:
@@ -2246,7 +2276,7 @@ def row_in_topic(row: dict[str, Any], topic_id: Optional[int], *, forum_roots: s
         row_mid = None
     if topic_id is None:
         return row_topic is None and row_mid not in forum_roots
-    return row_topic == topic_id or row_mid == topic_id
+    return row_topic == topic_id or (row_topic is None and row_mid == topic_id)
 
 
 def apply_action_plans(
@@ -2345,12 +2375,6 @@ def scene_hold_needed(plan: Any, candidate: Any, changed_topics: Any, *,
     for" count: the transport cue (``addressed_ids`` — @mention or reply-to-Rain
     confirmed by the social read) and Rain's own read that she is the addressee.
     A bare name is not a permission bit, but it is a fact about relevance.
-
-    Measured on 2026-08-10..24: 113 of 178 scene-held messages were never
-    answered at all, and the dominant shape was reply → hold → re-decided as
-    ``ignore`` (34 of them). In a busy topic the floor moves every cycle, so
-    the hold was deleting answers rather than deferring them; 24 of the lost
-    ones were messages Rain herself read as addressed to her.
 
     Self-selected speech and every memory/owner annotation keep waiting: for
     those the moving floor is exactly the signal to re-read.

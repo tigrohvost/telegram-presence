@@ -388,7 +388,7 @@ class DurableOutbox:
                     lease_id=None,
                 )
             else:
-                message = error or (receipt.error if receipt else None) or "transport failed"
+                message = error or "transport failed"
                 exhausted = current.attempts >= self.max_attempts
                 delay = None if exhausted else self._retry_delay(current.attempts)
                 settled = replace(
@@ -407,7 +407,12 @@ class DurableOutbox:
 
     def _send_claimed(self, claimed: DeliveryRecord, sender: Sender) -> DeliveryRecord:
         try:
-            receipt = self._receipt(sender(claimed.envelope), claimed.envelope)
+            result = sender(claimed.envelope)
+        except Exception as exc:
+            # Exceptions may carry a request URL or the original message.
+            return self._settle(claimed, error=type(exc).__name__)
+        try:
+            receipt = self._receipt(result, claimed.envelope)
         except Exception as exc:
             return self._settle(claimed, error=f"{type(exc).__name__}: {exc}")
         return self._settle(claimed, receipt=receipt)

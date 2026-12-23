@@ -11,6 +11,7 @@ ENGAGE_RETRY_BACKOFF_BASE_SECONDS = 15
 ENGAGE_DECIDER_CALLS_PER_CHAT = 4
 ENGAGE_DECIDER_CALLS_PER_CYCLE = 8
 ENGAGE_DECIDER_CANDIDATES_PER_CALL = 8
+ENGAGE_DECIDER_FULL_TEXT_CHARS = 2000
 ENGAGE_TOPIC_INVALID_MAX_ATTEMPTS = 3
 ENGAGE_WAIT_MAX_ATTEMPTS = 3
 # A min-gap pause holds an outward action for reconsideration instead of
@@ -20,10 +21,7 @@ ENGAGE_WAIT_MAX_ATTEMPTS = 3
 ENGAGE_AUTONOMY_DEFER_MAX_SECONDS = 900
 # Pre-send scene revalidation holds a composed reply when newer turns landed in
 # its topic. In a busy topic that recheck can defer the same reply every cycle:
-# on 2026-08-18 an addressed question (topic 898) was re-decided for ~15
-# minutes, never sent, and the batch died in quarantine. Like the autonomy
-# defer budget above, the bound is wall-clock, not attempts — cycles run
-# back-to-back while a backlog drains, so attempt counts burn out in a minute.
+# bound the hold by elapsed time even if cycles run back to back.
 ENGAGE_SCENE_HOLD_MAX_SECONDS = 240
 ENGAGE_MIN_GAP_SECONDS = 120           # min gap between outward actions (anti-spam)
 ENGAGE_REPLY_DAILY_CAP = 8
