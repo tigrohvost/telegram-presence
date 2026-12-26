@@ -583,3 +583,58 @@ def test_cycle_replies_through_bot_api_and_telethon(tmp_path):
         assert client.sent and client.sent[0][2] == 11  # anchored to msg 11
     finally:
         loop.close()
+
+
+def _assert_slash_spool(root):
+    # A newly opened inbox must still distinguish commands from formatted content.
+    rows = GroupInbox(root).pending()
+    assert [r["message_id"] for r in rows if "literal_slash" in r] == [1, 2]
+    assert [r["addressed"] for r in rows] == [True, True, False, True]
+    candidates = te.candidates_from_packet({"status": "ok", "matches": rows})
+    assert [c.message_id for c in candidates] == [1, 2, 4]
+    assert all(c.topic_id == 42 and c.formatted for c in candidates)
+    assert candidates[0].snippet == "/status @rain"
+    assert candidates[1].snippet == "/foo @rain"
+    assert candidates[2].snippet == "/etc/app @rain"
+
+
+def test_bot_api_slash_provenance_survives_spool(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks, "_state_loader",
+                        lambda: {"telegram_mentions_chat": "@examplechat"})
+    updates = [_bot_update(i, text, topic_id=42) for i, text in enumerate(
+        ("", "/foo @rain", "/status", "/etc/app"), 1)]
+    updates[1]["message"]["entities"] = [{"type": "code", "offset": 0, "length": 4}]
+    for i, first in [(0, "/status"), (2, "/other"), (3, "/etc/app")]:
+        updates[i]["message"]["rich_message"] = {"blocks": [
+            {"type": "paragraph", "text": first}, {"type": "paragraph", "text": "@rain"}]}
+    updates[2]["message"]["literal_slash"] = True  # not trusted from the wire
+    bot = BotApiTransport(token="TESTTOKEN", inbox=GroupInbox(tmp_path),
+                          http=_FakeHttp(updates))
+    assert bot.poll_updates() == 4
+    _assert_slash_spool(tmp_path)
+
+
+def test_telethon_slash_provenance_survives_spool(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks, "_state_loader",
+                        lambda: {"telegram_mentions_chat": "@examplechat"})
+    transport = TelethonTransport(client=_FakeTelethonClient(), inbox=GroupInbox(tmp_path))
+
+    async def sender():
+        return SimpleNamespace(id=7, first_name="Alice")
+
+    async def ingest():
+        for mid, text in enumerate(("", "/foo @rain", "/status", "/etc/app"), 1):
+            msg = SimpleNamespace(id=mid, message=text, reply_to=SimpleNamespace(
+                forum_topic=True, reply_to_top_id=42))
+            if mid == 2:
+                msg.entities = [{"_": "MessageEntityPre", "offset": 0, "length": 4}]
+            else:
+                msg.rich_message = SimpleNamespace(blocks=[
+                    {"_": "PageBlockParagraph", "text": text or "/status"},
+                    {"_": "PageBlockParagraph", "text": "@rain"}])
+            event = SimpleNamespace(chat=SimpleNamespace(username="examplechat"),
+                                    message=msg, get_sender=sender)
+            assert await transport.on_group_message(event)
+
+    asyncio.run(ingest())
+    _assert_slash_spool(tmp_path)

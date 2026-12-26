@@ -30,6 +30,7 @@ from .hooks import render_candidate_interlocutor_contexts
 from . import hooks as _hooks, metadata
 from .delegate import cap_delegate_reply
 from .inbox import canonical_chat_peer
+from .rich_text import is_slash_command as _is_slash_command
 
 from .engage_ledger import (
     prepare_cycle_ledger,
@@ -93,10 +94,6 @@ DEFERRABLE_PAUSE_REASONS = frozenset({"min-gap"})
 OFF_FLAG_REL = Path("state") / "telegram_engage_off.flag"
 AUTONOMY_OFF_FLAG_REL = Path("state") / "autonomy_off.flag"
 PANIC_FLAG_REL = Path("state") / "panic_stop.flag"
-
-
-def _is_slash_command(text: str) -> bool:
-    return str(text or "").lstrip().startswith("/")
 
 
 def _sanitize(text: str) -> str:
@@ -197,7 +194,8 @@ def _candidate_from_row(m: Any, addressed: bool, self_id: Optional[int], id2user
         return None
     mid = m.get("message_id")
     snippet = _sanitize(m.get("snippet", ""))
-    if type(mid) is not int or mid < 0 or _is_slash_command(snippet):
+    literal_slash = m.get("formatted") is True and m.get("literal_slash") is True
+    if type(mid) is not int or mid < 0 or (not literal_slash and _is_slash_command(snippet)):
         return None
     terms = m.get("matched_terms") or []
     reply_to_me = "reply_to_me" in [str(t).lower() for t in terms]

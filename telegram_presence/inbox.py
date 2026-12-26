@@ -344,7 +344,7 @@ class GroupInbox:
                     image_present: bool = False, media_reference: Optional[dict] = None,
                     document_metadata: Optional[dict] = None,
                     forward_metadata: Optional[dict] = None,
-                    formatted: bool = False) -> bool:
+                    formatted: bool = False, literal_slash: bool = False) -> bool:
         """Spool one group message. Returns True when a row was written."""
         return self.ingest_message(
             chat=chat,
@@ -364,6 +364,7 @@ class GroupInbox:
             image_present=image_present, media_reference=media_reference,
             document_metadata=document_metadata, forward_metadata=forward_metadata,
             formatted=formatted,
+            **({"literal_slash": True} if literal_slash is True else {}),
         ).written
 
     def ingest_message(self, *, chat: str, message_id: int, sender_id: Optional[int],
@@ -379,7 +380,7 @@ class GroupInbox:
                        image_present: bool = False, media_reference: Optional[dict] = None,
                        document_metadata: Optional[dict] = None,
                        forward_metadata: Optional[dict] = None,
-                       formatted: bool = False) -> InboxAddResult:
+                       formatted: bool = False, literal_slash: bool = False) -> InboxAddResult:
         """Spool one message and expose whether a transport may ACK it.
 
         The seen-id cache is updated only after the jsonl row has been flushed
@@ -456,6 +457,8 @@ class GroupInbox:
             })
             if formatted is True:
                 row["formatted"] = True
+                if literal_slash is True:
+                    row["literal_slash"] = True
             if full_text_complete is False or original_chars > len(normalized_text):
                 row["full_text_complete"] = False
             if addressed and truncated:

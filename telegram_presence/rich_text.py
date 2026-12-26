@@ -17,6 +17,7 @@ _MAX_DEPTH = 28
 _INCOMPLETE = "[INCOMPLETE Telegram text]"
 _SEQUENCE = (list, tuple)
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
+_COMMAND = re.compile(r"\s*(/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]{1,32})?)(?=\s|$)")
 _WRAPS = {
     "bold": ("**", "**"), "italic": ("_", "_"), "underline": ("<u>", "</u>"),
     "strike": ("~~", "~~"), "strikethrough": ("~~", "~~"),
@@ -70,6 +71,61 @@ def _body_pair(msg):
         if isinstance(text, str) and text:
             return text, _get(msg, "caption_entities" if key == "caption" else "entities")
     return "", None
+
+
+def _utf16_positions(text):
+    positions = {0: 0}
+    units = 0
+    for index, char in enumerate(text, 1):
+        units += 2 if ord(char) > 0xFFFF else 1
+        positions[units] = index
+    return positions
+
+
+def is_slash_command(text: str, entities=None) -> bool:
+    """Recognize a whole leading command token, never a prefix of a path.
+
+    A code/pre span covering that token makes it an example. An explicit
+    command takes precedence over conflicting formatting. Entity offsets are
+    UTF-16 units; the leading whitespace and command token are all BMP.
+    """
+    if not isinstance(text, str):
+        return False
+    match = _COMMAND.match(text, 0, _MAX_CHARS + 1)
+    if not match or match.end() > _MAX_CHARS:
+        return False
+    if not isinstance(entities, _SEQUENCE) or len(entities) > _MAX_ENTITIES:
+        return True
+    left, right = match.span(1)
+    positions = None
+    literal = False
+    for entity in entities:
+        start, size = _get(entity, "offset"), _get(entity, "length")
+        if type(start) is not int or type(size) is not int:
+            continue
+        end = start + size
+        if not 0 <= start <= left < right <= end:
+            continue
+        kind = _kind(entity)
+        if kind == "botcommand" and start == left and end == right:
+            return True
+        if kind in ("code", "pre"):
+            if positions is None:
+                positions = _utf16_positions(text[:_MAX_CHARS])
+            literal |= end in positions
+    return not literal
+
+
+def is_raw_command(msg) -> bool:
+    """Classify only the original message or caption, never rich or quoted text."""
+    return is_slash_command(*_body_pair(msg))
+
+
+def slash_metadata(msg, visible: str) -> dict[str, bool]:
+    """Keep provenance only when flattening would invent a command."""
+    if is_slash_command(visible) and not is_raw_command(msg):
+        return {"literal_slash": True}
+    return {}
 
 
 def _quote(msg):
@@ -165,11 +221,7 @@ class _Writer:
         if not isinstance(text, str) or not entities or not isinstance(entities, _SEQUENCE):
             self.put(text)
             return
-        positions = {0: 0}
-        units = 0
-        for index, char in enumerate(text[:self.remaining], 1):
-            units += 2 if ord(char) > 0xFFFF else 1
-            positions[units] = index
+        positions = _utf16_positions(text[:self.remaining])
         events = []
         self.partial |= len(entities) > _MAX_ENTITIES
         for order, entity in enumerate(entities[:_MAX_ENTITIES]):
@@ -350,10 +402,10 @@ class _Writer:
 
 def plain_body(msg) -> str:
     """Visible message text only, without reply headers, hidden targets or display markers."""
-    raw, _ = _body_pair(msg)
-    raw = _SURROGATE.sub("\ufffd", raw[:_MAX_CHARS])
+    original, entities = _body_pair(msg)
+    raw = _SURROGATE.sub("\ufffd", original[:_MAX_CHARS])
     rich = _field(msg, "rich_message")
-    if rich is None or raw.lstrip().startswith("/"):
+    if rich is None or is_slash_command(original, entities):
         return raw
     # A partial block tree may omit the opening sentence of the visible preview.
     if raw.strip() and (_get(rich, "part") or _get(rich, "is_partial")):
@@ -372,8 +424,9 @@ def render_message(msg, *, limit=32768) -> str:
     raw, entities = _body_pair(msg)
     rich = _field(msg, "rich_message")
     out = _Writer(limit, True)
+    command = is_slash_command(raw, entities)
     try:
-        if raw[:_MAX_CHARS].lstrip().startswith("/"):
+        if command:
             out.put(raw)
         else:
             if rich is not None:
@@ -393,7 +446,7 @@ def render_message(msg, *, limit=32768) -> str:
     except _LimitReached:
         out.partial = True
     value = out.finish()
-    if rich is not None and value.lstrip().startswith("/") and not raw[:_MAX_CHARS].lstrip().startswith("/"):
+    if rich is not None and not command and value.lstrip().startswith("/"):
         # A code sample inside a new rich block must not become a raw bot command.
         protected = _Writer(limit, True)
         try:

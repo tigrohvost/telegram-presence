@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0 — 2026-12-26
+
+- Recognize complete leading command tokens in the original text or caption.
+  Preserve paths, a lone slash, code samples, rich blocks and quoted evidence.
+  Both adapters carry `literal_slash` through inbox rotation and restart when
+  flattening would turn content into a command. Unmarked legacy rows use the
+  token rule. Old ambiguous previews cannot recover lost provenance.
+- Add repeatable offline reader checks and opt-in public Bot API discovery.
+  Review unrecognized rich types and field changes, even when a synthetic
+  text probe succeeds. An unavailable source never counts as a passing check.
+- Hosts remain responsible for scheduling, review and deployment. No new
+  dependency, background traffic, bot authorization or outbound action.
+
 ## 0.7.0 — 2026-12-23
 
 Selected changes from Rain 4.15.348, source revision

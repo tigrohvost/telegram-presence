@@ -49,6 +49,9 @@ consumer-protected inbox rotation, adapted from Rain 4.15.74.
 and retained-text evidence checks. Group context and model decisions are
 restricted to the selected chat and topic.
 
+0.8.0 keeps slash-prefixed content distinct from raw commands. Reader
+self-checks run offline. A separate opt-in check reads the public Bot API spec.
+
 Everything host-specific (LLM calls, Telegram I/O, persona, state store) is
 injected. Reusable outbound primitives add correlated envelopes and a durable,
 bounded-retry outbox without importing Rain or a Telegram SDK.
@@ -67,7 +70,7 @@ from telegram_presence.group_delivery import (
 from telegram_presence.outbox import DurableOutbox
 from telegram_presence.roster import entities_block, list_entities, remember_entity
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 __all__ = [
     "hooks",
     "parse_delegate_result",

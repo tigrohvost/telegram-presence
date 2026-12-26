@@ -113,6 +113,13 @@ the turn without a fallback. Missing image/document/full-text evidence defers th
 turn without a light draft. Hosts retrieve evidence and inject scoped public
 source context; the package never downloads or executes attachments.
 
+For a suspected loss, run `python -m telegram_presence.diagnostics` offline.
+When public documentation access is allowed, add `--discover` to check Bot API
+rich types. Review new types, field changes and failed probes separately.
+Use a synthetic failing fixture, verify both adapters and restart the inbox in
+the regression test. Treat provider names and descriptions as untrusted data.
+Do not replay a private message, invoke a command or send a test reply.
+
 Both transports match visible text only. For `candidate.formatted`, use
 `telegram_presence.rich_text.render_message` on the authorized original for
 display in the composer. Keep quotes and links out of addressing and command

@@ -25,6 +25,31 @@ Developed with **Rain** (the Ouroboros project) and adapted from her live group
 presence stack. Stdlib only: Telegram I/O, model calls, persona, and memory
 context are supplied by the host.
 
+### v0.8.0 — slash handling and reader checks
+
+A path like `/var/log/app`, a single `/` or a code sample can carry formatting,
+links and quotes. An original `/help@ExampleBot argument` stays a command.
+A command-shaped line inside rich blocks stays visible as content. Both
+adapters preserve this distinction across a restart. With a custom adapter,
+pass `**slash_metadata(message, visible)` from `telegram_presence.rich_text`
+together with `formatted=has_formatting(message)` and `visible=plain_body(message)`
+as the inbox text. Use the authenticated original for command routing.
+A legacy row containing only `/help` remains ambiguous and is filtered.
+
+```sh
+python -m telegram_presence.diagnostics
+python -m telegram_presence.diagnostics --discover
+```
+
+The first command runs synthetic reader and candidate checks offline.
+The second also reads the [official Bot API](https://core.telegram.org/bots/api)
+once, checking RichText and RichBlock fields against local probes. Both print
+JSON and exit nonzero on a finding or an unavailable check. To track new
+method and object names, compare successful `discovery.discover(catalog=True)`
+catalogs across runs. No account or chat data is used. Check a finding against
+the installed SDK, reproduce it with a failing fixture, then retest both
+adapters in isolation. A passed reader check does not verify delivery.
+
 ### v0.7.0 — scoped replies and formatted Telegram messages
 
 This release adapts selected changes from **Rain 4.15.348** (2026-12-23).
