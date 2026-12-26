@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 
 from telegram_presence.content import DEFAULT_MAX_TEXT_CHUNKS, semantic_chunks
 from telegram_presence.delivery import MessageEnvelope, TransportReceipt
-from telegram_presence.rich_text import has_formatting, plain_body, slash_metadata
+from telegram_presence.rich_text import inbox_text
 
 log = logging.getLogger(__name__)
 
@@ -157,16 +157,13 @@ class BotApiTransport:
                 item for item in (frm.get("first_name"), frm.get("last_name"))
                 if isinstance(item, str) and item
             ]
-            visible = plain_body(msg)
             values = {
                 "chat": allowed,
                 "message_id": message_id,
                 "sender_id": frm.get("id"),
                 "sender_username": frm.get("username"),
                 "sender_name": " ".join(names) or None,
-                "text": visible,
-                "formatted": has_formatting(msg),
-                **slash_metadata(msg, visible),
+                **inbox_text(msg),
                 "reply_to_msg_id": reply_to,
                 "topic_id": topic_id,
                 "self_id": self._self_id,

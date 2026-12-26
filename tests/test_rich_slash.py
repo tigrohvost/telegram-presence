@@ -66,7 +66,7 @@ def test_only_valid_complete_code_spans_opt_out_of_command_filter():
     for bad in (dict(code, length=3), dict(code, length=6), dict(code, length=99),
                 dict(code, offset=True), dict(code, offset=2), dict(code, length="4")):
         assert is_slash_command(text, [bad])
-    for entities in ([code, command], [command, code], [code] * 257):
+    for entities in ([code, command], [command, code]):
         assert is_slash_command(text, entities)
 
 
@@ -100,3 +100,68 @@ def test_legacy_rows_use_token_boundary_and_require_explicit_provenance():
     ]
     candidates = candidates_from_packet({"status": "ok", "recent": rows})
     assert [c.message_id for c in candidates] == [5, 6, 7]
+
+
+@pytest.mark.parametrize("entities", [None, [], (), [{"type": "bot_command", "offset": 0, "length": 6}]])
+def test_ordinary_command_with_no_or_valid_entities(entities):
+    msg = {"text": "/panic", "entities": entities, "quote": {"text": "hidden"}}
+    assert is_raw_command(msg)
+    assert render_message(msg) == plain_body(msg) == "/panic"
+    assert slash_metadata(msg, "/panic") == {}
+
+
+@pytest.mark.parametrize("kind", ["code", "pre", "bot_command"])
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("count", [256, 257])
+def test_command_entity_limit_is_independent_of_order(kind, first, count):
+    # Every span is valid. At 257 the last entity cannot be inspected safely.
+    text = "/panic " + "x" * (count - 1)
+    entries = [{"type": "mention", "offset": i + 7, "length": 1} for i in range(count - 1)]
+    entries.insert(0 if first else len(entries), {"type": kind, "offset": 0, "length": 6})
+    msg = {"caption": text, "caption_entities": tuple(entries)}
+    command = count == 256 and kind == "bot_command"
+    literal = count == 256 and kind != "bot_command"
+    assert is_raw_command(msg) is command
+    assert plain_body(msg) == text
+    metadata = slash_metadata(msg, text)
+    assert metadata == ({"literal_slash": True} if literal else {})
+    row = {"message_id": 1, "snippet": text, "formatted": True, **metadata}
+    assert bool(candidates_from_packet({"status": "ok", "recent": [row]})) is literal
+    shown = render_message(msg)
+    assert (shown == text) is command
+    assert ("INCOMPLETE" in shown) is (count == 257)
+    assert shown.lstrip().startswith("/") is command
+
+
+@pytest.mark.parametrize("bad", [{}, {"type": "bot_command"}, "", 0, object()])
+def test_unrecognized_entities_neither_authorize_nor_certify_literal_slash(bad):
+    msg = {"text": "/panic", "entities": bad}
+    assert not is_raw_command(msg)
+    assert slash_metadata(msg, plain_body(msg)) == {}
+    assert render_message(msg) == "[Telegram rich message]\n/panic\n[INCOMPLETE Telegram text]"
+    msg["rich_message"] = _rich("@rain")
+    assert plain_body(msg) == "/panic"  # the alternate body cannot bypass the group filter
+    assert "INCOMPLETE" in render_message(msg)
+
+
+def test_oversized_entities_are_never_walked_by_classifier():
+    class Unreadable(list):
+        def __iter__(self):
+            raise AssertionError("oversized entity list was inspected")
+
+        def __getitem__(self, index):
+            raise AssertionError("oversized entity list was indexed")
+
+    msg = {"text": "/panic", "entities": Unreadable([None] * 257)}
+    assert not is_raw_command(msg)
+    assert slash_metadata(msg, plain_body(msg)) == {}
+
+
+def test_inbox_text_keeps_complete_ordinary_kwargs_and_flags_only_partial_trees():
+    from telegram_presence.rich_text import inbox_text
+    assert inbox_text({"text": "ok"}) == {"text": "ok", "formatted": False}
+    assert inbox_text({"text": "x" * 32768}) == {"text": "x" * 32768, "formatted": False}
+    partial = inbox_text({"text": "preview", "rich_message": dict(_rich("x"), part=True)})
+    assert partial == {"text": "preview", "formatted": True, "full_text_complete": False}
+    over = inbox_text({"rich_message": _rich("x" * 32769)})
+    assert over == {"text": "x" * 32768, "formatted": True, "full_text_complete": False}

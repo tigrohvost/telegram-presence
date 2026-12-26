@@ -3,7 +3,7 @@
   "version": "4.15.348",
   "commit": "2423b0a7326ba9d72c9bfdd23b6bd8eca429e221",
   "snapshot_date": "2026-12-23",
-  "package_version": "0.8.0",
+  "package_version": "0.8.1",
   "source_sha256": {
     "ouroboros/memory/group_context.py": "5fe2109498206538b5fc639ffe0e97da355c3644b124fb5d3de83d989998a59e",
     "ouroboros/memory/group_events.py": "60511bf0f3dec2ef5f837c20111d8123f144811fbc27e28cf71e7f8174635e87",
@@ -140,7 +140,8 @@
     "The host owns memory capture, retrieval, final audience checks, source refetch, attachment parsing, operator access and scheduling. No host session or runtime is imported.",
     "Port the bounded MTProto and Bot API rich-text renderer and direct parent requests. Preserve the preview for legacy, unaddressed or incomplete rows. Only addressed text with a complete receipt can expand to 2,000 characters in the decider.",
     "Filter candidate scope, keep only assessed batch IDs, mask credentials in diagnostics and reject negative transport receipts. The public outboxes retain their existing at-least-once retry model.",
-    "0.8.0 adds shared slash classification, literal_slash metadata and synthetic reader diagnostics to the previous port. The pinned Rain snapshot and its source hashes remain the provenance of the original port. Public Bot API discovery is optional and independent of the inbox."
+    "0.8.0 adds shared slash classification, literal_slash metadata and synthetic reader diagnostics to the previous port. The pinned Rain snapshot and its source hashes remain the provenance of the original port. Public Bot API discovery is optional and independent of the inbox.",
+    "0.8.1 rejects command routing on uncheckable entity collections and propagates reader cutoffs through both adapters. Offline checks cover both conditions."
   ],
   "test_sources": [
     "tests/test_engage_register.py",

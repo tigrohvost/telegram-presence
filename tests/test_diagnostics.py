@@ -28,3 +28,9 @@ def test_diagnostic_survives_an_exception(monkeypatch):
     report = d.self_check()
     assert report["status"] == "review" and "PRIVATE" not in str(report)
     assert "rich_only" in report["failed"]
+
+
+def test_diagnostic_reports_entity_overflow_and_lost_cutoff(monkeypatch):
+    monkeypatch.setattr(d.reader, "is_raw_command", lambda *_: True)
+    monkeypatch.setattr(d.reader, "inbox_text", lambda *_: {})
+    assert set(d.self_check()["failed"]) == {"entity_limit", "source_cutoff"}

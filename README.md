@@ -25,16 +25,24 @@ Developed with **Rain** (the Ouroboros project) and adapted from her live group
 presence stack. Stdlib only: Telegram I/O, model calls, persona, and memory
 context are supplied by the host.
 
-### v0.8.0 — slash handling and reader checks
+### v0.8.1 — slash handling and reader checks
 
-A path like `/var/log/app`, a single `/` or a code sample can carry formatting,
-links and quotes. An original `/help@ExampleBot argument` stays a command.
-A command-shaped line inside rich blocks stays visible as content. Both
-adapters preserve this distinction across a restart. With a custom adapter,
-pass `**slash_metadata(message, visible)` from `telegram_presence.rich_text`
-together with `formatted=has_formatting(message)` and `visible=plain_body(message)`
-as the inbox text. Use the authenticated original for command routing.
-A legacy row containing only `/help` remains ambiguous and is filtered.
+Paths like `/var/log/app`, a single `/` and code samples keep their formatting
+and quotes. A line like `/help` inside a rich block remains content. Use
+`telegram_presence.rich_text.is_raw_command(message)` on the authenticated
+original before routing commands. Plain `/help@ExampleBot argument` works
+without entities. If the supplied entity collection has an unsupported shape
+or exceeds 256 entries, the reader marks the display incomplete and declines
+command routing. The group filter skips ambiguous command-shaped previews,
+including legacy rows without provenance.
+
+Both adapters preserve incomplete reads across restarts, even when whitespace
+cleanup leaves a short preview. If the original exceeds 32,768 characters or
+a rich block is partial, the composer must check the source before replying.
+Custom adapters can pass `**inbox_text(message)` from
+`telegram_presence.rich_text` to `GroupInbox.add_message` or
+`GroupInbox.ingest_message` alongside the usual chat, sender and message IDs.
+It supplies text, formatting, slash provenance and any known cutoff metadata.
 
 ```sh
 python -m telegram_presence.diagnostics

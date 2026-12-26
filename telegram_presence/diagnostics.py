@@ -17,6 +17,23 @@ def _case(msg, expected, display, eligible):
             and "QUOTE" not in body and "hidden.invalid" not in body)
 
 
+def _entity_limit():
+    msg = {"caption": "/help", "caption_entities": [
+        {"type": "bot_command", "offset": 0, "length": 5}] * 256
+        + [{"type": "code", "offset": 0, "length": 5}]}
+    shown = reader.render_message(msg)
+    fields = reader.inbox_text(msg)
+    return (not reader.is_raw_command(msg) and "literal_slash" not in fields
+            and "INCOMPLETE" in shown and not shown.lstrip().startswith("/"))
+
+
+def _cutoff():
+    raw = "x" + "\u200b" * 32768 + "tail"
+    fields = reader.inbox_text({"text": raw})
+    return (fields.get("full_text_complete") is False
+            and fields.get("original_chars_hint") == len(raw) and fields["formatted"])
+
+
 def self_check() -> dict:
     """Exercise known shapes and boundaries. Emit only stable diagnostic IDs."""
     failed, checked = [], 0
@@ -35,6 +52,8 @@ def self_check() -> dict:
         for wire, fields in variants.items():
             check(f"{family}.{wire}", _probe, family, wire, fields.split())
 
+    check("entity_limit", _entity_limit)
+    check("source_cutoff", _cutoff)
     quote = {"text": "QUOTE"}
     for label, raw in (("path", "/tmp/a"), ("root", "/"), ("slashes", "//host"),
                        ("inside", "a/b"), ("rich_only", ""), ("raw_command", "/help@ExampleBot x")):

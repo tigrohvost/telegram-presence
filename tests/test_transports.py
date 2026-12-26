@@ -638,3 +638,61 @@ def test_telethon_slash_provenance_survives_spool(tmp_path, monkeypatch):
 
     asyncio.run(ingest())
     _assert_slash_spool(tmp_path)
+
+
+def _assert_incomplete_after_normalization(root, source):
+    rows = GroupInbox(root).pending()
+    assert len(rows) == 1 and rows[0]["snippet"] == "@rain"
+    candidate, = te.candidates_from_packet({"status": "ok", "matches": rows})
+    assert candidate.original_chars == len(source)
+    assert candidate.full_text_complete is False and candidate.formatted
+    assert candidate.topic_id == 42
+    calls = []
+
+    def compose(c, *args, **kwargs):
+        calls.append((c.original_chars, c.full_text_complete))
+        return "reviewed"
+
+    def resolve(composer):
+        return te._resolve_delegate_plans(
+            [te.ActionPlan(candidate.message_id, "reply", text="draft")],
+            cand_by_id={candidate.message_id: candidate}, chat="@examplechat",
+            completed_actions=set(), compose_delegate=composer,
+            history=rows, own_rows=[], return_deferred=True,
+        )
+
+    assert resolve(None) == ([], {candidate.message_id})
+    plans, deferred = resolve(compose)
+    assert not deferred and [p.text for p in plans] == ["reviewed"]
+    assert calls == [(len(source), False)]
+
+
+def test_bot_api_caption_cutoff_survives_preview_normalization(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks, "_state_loader",
+                        lambda: {"telegram_mentions_chat": "@examplechat"})
+    text = "@rain " + "\u200b" * 32768 + "suffix"
+    update = _bot_update(19, text, topic_id=42)
+    update["message"]["caption"] = update["message"].pop("text")
+    bot = BotApiTransport(token="TESTTOKEN", inbox=GroupInbox(tmp_path),
+                          http=_FakeHttp([update]))
+    assert bot.poll_updates() == 1
+    _assert_incomplete_after_normalization(tmp_path, text)
+
+
+def test_telethon_cutoff_survives_preview_normalization(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks, "_state_loader",
+                        lambda: {"telegram_mentions_chat": "@examplechat"})
+    text = "@rain " + "\u200b" * 32768 + "suffix"
+
+    async def sender():
+        return SimpleNamespace(id=7, first_name="Alice")
+
+    for index, original in enumerate((text, "")):
+        root = tmp_path / str(index)
+        transport = TelethonTransport(client=_FakeTelethonClient(), inbox=GroupInbox(root))
+        message = SimpleNamespace(id=19, message=original, reply_to=SimpleNamespace(
+            forum_topic=True, reply_to_top_id=42))
+        event = SimpleNamespace(chat=SimpleNamespace(username="examplechat"),
+                                message=message, raw_text=text, get_sender=sender)
+        assert asyncio.run(transport.on_group_message(event))
+        _assert_incomplete_after_normalization(root, text)

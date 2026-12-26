@@ -31,7 +31,7 @@ from typing import Any, Callable, Optional
 
 from telegram_presence.content import DEFAULT_MAX_TEXT_CHUNKS, semantic_chunks
 from telegram_presence.delivery import MessageEnvelope, TransportReceipt
-from telegram_presence.rich_text import has_formatting, plain_body, slash_metadata
+from telegram_presence.rich_text import inbox_text
 
 log = logging.getLogger(__name__)
 
@@ -115,16 +115,18 @@ class TelethonTransport:
             display = (f"{first} {last}".strip()
                        or getattr(sender, "title", None) or "") or None
             from telegram_presence.metadata import telethon_attachment_metadata
-            visible = plain_body(msg)
+            fields = inbox_text(msg)
+            if not fields["text"] and (raw := getattr(event, "raw_text", None)):
+                fallback = inbox_text({"text": raw})
+                fallback["formatted"] |= fields["formatted"]
+                fields.update(fallback)
             return bool(self._inbox.add_message(
                 chat=allowed,
                 message_id=int(getattr(msg, "id", None) or 0),
                 sender_id=getattr(sender, "id", None),
                 sender_username=getattr(sender, "username", None),
                 sender_name=display,
-                text=visible or getattr(event, "raw_text", None) or "",
-                formatted=has_formatting(msg),
-                **slash_metadata(msg, visible),
+                **fields,
                 reply_to_msg_id=getattr(msg, "reply_to_msg_id", None),
                 topic_id=_message_topic_id(msg),
                 self_id=self._self_id,

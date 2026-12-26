@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.1 — 2026-12-26
+
+- Decline command routing when the entity collection has an unsupported
+  shape or exceeds 256 entries, even if it contains a bot command. The
+  renderer marks the read incomplete. A command-shaped raw preview remains
+  excluded from group discussion. Plain commands still work without entities.
+- Preserve source cutoffs through inbox normalization and restart. Both
+  adapters use `rich_text.inbox_text(message)` to carry completeness and
+  known original lengths into the composer. Custom adapters can pass the same
+  fields to `GroupInbox.add_message` or `GroupInbox.ingest_message`.
+- Add offline checks for ambiguous command formatting and lost cutoff flags.
+
 ## 0.8.0 — 2026-12-26
 
 - Recognize complete leading command tokens in the original text or caption.

@@ -82,20 +82,29 @@ def _utf16_positions(text):
     return positions
 
 
+def _uncheckable(entities):
+    return entities is not None and (
+        not isinstance(entities, _SEQUENCE) or len(entities) > _MAX_ENTITIES
+    )
+
+
 def is_slash_command(text: str, entities=None) -> bool:
     """Recognize a whole leading command token, never a prefix of a path.
 
     A code/pre span covering that token makes it an example. An explicit
     command takes precedence over conflicting formatting. Entity offsets are
-    UTF-16 units; the leading whitespace and command token are all BMP.
+    UTF-16 units. The leading whitespace and command token are all BMP.
+    A supplied entity collection must be checkable in full before routing.
     """
     if not isinstance(text, str):
         return False
     match = _COMMAND.match(text, 0, _MAX_CHARS + 1)
     if not match or match.end() > _MAX_CHARS:
         return False
-    if not isinstance(entities, _SEQUENCE) or len(entities) > _MAX_ENTITIES:
+    if entities is None:
         return True
+    if _uncheckable(entities):
+        return False
     left, right = match.span(1)
     positions = None
     literal = False
@@ -121,9 +130,15 @@ def is_raw_command(msg) -> bool:
     return is_slash_command(*_body_pair(msg))
 
 
+def _keep_command_preview(raw, entities):
+    # Unverifiable formatting cannot authorize execution or prove a literal
+    # example. Preserve a command-shaped preview for the group filter.
+    return is_slash_command(raw, None if _uncheckable(entities) else entities)
+
+
 def slash_metadata(msg, visible: str) -> dict[str, bool]:
     """Keep provenance only when flattening would invent a command."""
-    if is_slash_command(visible) and not is_raw_command(msg):
+    if is_slash_command(visible) and not _keep_command_preview(*_body_pair(msg)):
         return {"literal_slash": True}
     return {}
 
@@ -141,7 +156,8 @@ def has_formatting(msg) -> bool:
         return True
     raw, entities = _body_pair(msg)
     quote, _, rich_quote = _quote(msg)
-    return bool(entities or quote or rich_quote or re.search(r"[\r\n\t]| {2}", raw[:_MAX_CHARS]))
+    return bool(len(raw) > _MAX_CHARS or _uncheckable(entities) or entities
+                or quote or rich_quote or re.search(r"[\r\n\t]| {2}", raw[:_MAX_CHARS]))
 
 
 def _link(node):
@@ -218,12 +234,12 @@ class _Writer:
 
     def entities(self, text, entities):
         """Insert markers only at exact UTF-16 boundaries, before any whitespace cleanup."""
-        if not isinstance(text, str) or not entities or not isinstance(entities, _SEQUENCE):
+        self.partial |= _uncheckable(entities)
+        if not isinstance(text, str) or not isinstance(entities, _SEQUENCE) or not entities:
             self.put(text)
             return
         positions = _utf16_positions(text[:self.remaining])
         events = []
-        self.partial |= len(entities) > _MAX_ENTITIES
         for order, entity in enumerate(entities[:_MAX_ENTITIES]):
             start, length = _get(entity, "offset"), _get(entity, "length")
             if (type(start) is not int or type(length) is not int or length <= 0
@@ -400,23 +416,41 @@ class _Writer:
         self.children(blocks, "\n", 0)
 
 
-def plain_body(msg) -> str:
-    """Visible message text only, without reply headers, hidden targets or display markers."""
+def _visible_body(msg) -> tuple[str, bool]:
+    """Return visible text and signal missing source material before normalization."""
     original, entities = _body_pair(msg)
     raw = _SURROGATE.sub("\ufffd", original[:_MAX_CHARS])
     rich = _field(msg, "rich_message")
-    if rich is None or is_slash_command(original, entities):
-        return raw
+    incomplete = len(original) > _MAX_CHARS or _uncheckable(entities)
+    if rich is None or _keep_command_preview(original, entities):
+        return raw, incomplete
     # A partial block tree may omit the opening sentence of the visible preview.
     if raw.strip() and (_get(rich, "part") or _get(rich, "is_partial")):
-        return raw
+        return raw, True
     out = _Writer(_MAX_CHARS, False)
     try:
         out.rich(rich)
     except _LimitReached:
         out.partial = True
     body = out.finish()
-    return body if body.strip() else raw
+    return (body if body.strip() else raw), incomplete or out.partial
+
+
+def plain_body(msg) -> str:
+    """Visible message text only, without reply headers, hidden targets or display markers."""
+    return _visible_body(msg)[0]
+
+
+def inbox_text(msg) -> dict:
+    """Build GroupInbox text kwargs before whitespace cleanup can hide a cutoff."""
+    visible, incomplete = _visible_body(msg)
+    fields = {"text": visible, "formatted": has_formatting(msg), **slash_metadata(msg, visible)}
+    if incomplete:
+        fields["full_text_complete"] = False
+        raw, _ = _body_pair(msg)
+        if len(raw) > _MAX_CHARS:
+            fields["original_chars_hint"] = len(raw)
+    return fields
 
 
 def render_message(msg, *, limit=32768) -> str:
@@ -424,6 +458,7 @@ def render_message(msg, *, limit=32768) -> str:
     raw, entities = _body_pair(msg)
     rich = _field(msg, "rich_message")
     out = _Writer(limit, True)
+    out.partial = _uncheckable(entities)
     command = is_slash_command(raw, entities)
     try:
         if command:
@@ -446,8 +481,9 @@ def render_message(msg, *, limit=32768) -> str:
     except _LimitReached:
         out.partial = True
     value = out.finish()
-    if rich is not None and not command and value.lstrip().startswith("/"):
-        # A code sample inside a new rich block must not become a raw bot command.
+    if (not command and value.lstrip().startswith("/")
+            and (rich is not None or is_slash_command(value))):
+        # A synthetic or ambiguous slash must never render as a raw command.
         protected = _Writer(limit, True)
         try:
             protected.put("[Telegram rich message]\n")

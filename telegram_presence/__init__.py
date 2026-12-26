@@ -52,6 +52,9 @@ restricted to the selected chat and topic.
 0.8.0 keeps slash-prefixed content distinct from raw commands. Reader
 self-checks run offline. A separate opt-in check reads the public Bot API spec.
 
+0.8.1 declines ambiguous commands when the entity list cannot be checked.
+Both adapters keep incomplete reads visible to the composer after normalization.
+
 Everything host-specific (LLM calls, Telegram I/O, persona, state store) is
 injected. Reusable outbound primitives add correlated envelopes and a durable,
 bounded-retry outbox without importing Rain or a Telegram SDK.
@@ -70,7 +73,7 @@ from telegram_presence.group_delivery import (
 from telegram_presence.outbox import DurableOutbox
 from telegram_presence.roster import entities_block, list_entities, remember_entity
 
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 __all__ = [
     "hooks",
     "parse_delegate_result",
