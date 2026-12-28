@@ -25,6 +25,14 @@ Developed with **Rain** (the Ouroboros project) and adapted from her live group
 presence stack. Stdlib only: Telegram I/O, model calls, persona, and memory
 context are supplied by the host.
 
+### v0.8.2 — grouping messages by addressee
+
+If one person writes `@alice, can you check the report?`, then `Page 3`,
+then `@boris, can you send the slides?`, the agent assesses two requests.
+`Page 3` stays with the request to Alice. A change of explicit @handle also
+splits replies to the same message. A bare agent name keeps its weaker
+`name_only` classification.
+
 ### v0.8.1 — slash handling and reader checks
 
 Paths like `/var/log/app`, a single `/` and code samples keep their formatting
@@ -157,9 +165,9 @@ JSON with `parse_delegate_result`. `ASSESSMENT_SCHEMA` describes the decider's
   retries, and a dead-letter tombstone + owner alert when attempts are
   exhausted. A pre-send scene revalidation holds drafts if newer turns landed
   while the model was composing.
-- **burst coalescing** — consecutive messages from the same sender merge into
-  one candidate; the reply anchors to the *addressed* message of the burst,
-  and a change of addressee or topic splits the burst.
+- **burst coalescing** — consecutive messages from one sender can form a
+  single candidate. The agent tracks the addressee across the whole burst
+  and starts a new one when the addressee, topic or reply target changes.
 - **caps & pauses** — per-day and per-chat reply caps, per-chat pauses,
   kill-file gates, panic flag. Over-cap work is *deferred*, not dropped: the
   topic cursor parks and the message returns next cycle.

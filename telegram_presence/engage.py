@@ -311,6 +311,34 @@ def coalesce_candidates(candidates: List[Candidate],
     out: List[Candidate] = []
     group: list[Candidate] = []
 
+    self_handles = {"@" + handle for handle in _self_handles()}
+    group_target: tuple = ()
+
+    def _target_signature(value: Candidate) -> tuple:
+        # Explicit recipients still matter on two replies to the same message.
+        # Plain retained text can include a handle beyond the preview cutoff.
+        handles = tuple(value.mentioned_handles) or _mentioned_handles(value.snippet)
+        if value.full_text and value.full_text != value.snippet:
+            handles += _mentioned_handles(value.full_text)
+        targets = tuple(dict.fromkeys(
+            "self" if h.lower() in self_handles else h.lower() for h in handles
+        ))
+        if targets:
+            return targets
+        if value.mentions_other:
+            # A legacy flag alone cannot identify two users as the same one.
+            return ("unknown", value.message_id)
+        if value.reply_to_me or value.addressed_kind in {"mention", "reply"}:
+            return ("self",)
+        if value.reply_to_message_id is not None:
+            return ("reply", value.reply_to_message_id)
+        if value.reply_to_username:
+            return ("username", value.reply_to_username.lower())
+        # A soft match constrains grouping only. Keep its original strength.
+        if value.addressed_kind == "name_only" or value.addressed:
+            return ("self",)
+        return ()
+
     def _flush_group() -> None:
         if not group:
             return
@@ -364,31 +392,9 @@ def coalesce_candidates(candidates: List[Candidate],
             _flush_group()
             out.append(cand)
             continue
-        def _target_signature(value: Candidate) -> tuple:
-            handles = tuple(handle.lower() for handle in value.mentioned_handles)
-            self_handles = {"@" + handle for handle in _self_handles()}
-            if value.reply_to_me:
-                return ("self",)
-            if handles:
-                return ("self",) if set(handles).issubset(self_handles) else ("handles", handles)
-            if value.reply_to_message_id is not None:
-                return ("reply", int(value.reply_to_message_id))
-            if value.addressed_kind in {"mention", "reply"}:
-                # Backward-compatible injected candidates may omit raw handle
-                # and reply metadata while still carrying the strong cue.
-                return ("self",)
-            if value.mentions_other:
-                return ("other_mention",)
-            return ()
-
-        prior = group[-1] if group else None
-        prior_target = _target_signature(prior) if prior is not None else ()
         candidate_target = _target_signature(cand)
-        same_floor = (
-            not prior_target
-            or not candidate_target
-            or prior_target == candidate_target
-        )
+        # A neutral continuation can join a burst but cannot erase its target.
+        same_floor = not group_target or not candidate_target or group_target == candidate_target
         if (group
                 and group[-1].sender_id == cand.sender_id
                 and canonical_chat_peer(group[-1].chat) == canonical_chat_peer(cand.chat)
@@ -399,9 +405,11 @@ def coalesce_candidates(candidates: List[Candidate],
                 and same_floor
                 and len(group) < max_join
                 and (cand.ts - group[-1].ts) <= max_gap):
+            group_target = group_target or candidate_target
             group.append(cand)
             continue
         _flush_group()
+        group_target = candidate_target
         group.append(cand)
     _flush_group()
     return out

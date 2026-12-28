@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2 — 2026-12-28
+
+- Keep the addressee across a same-sender burst. A neutral follow-up stays
+  with the preceding request when the next message names someone else.
+- Separate replies to the same message when their explicit @handles differ.
+  A bare agent name retains its `name_only` classification.
+
 ## 0.8.1 — 2026-12-26
 
 - Decline command routing when the entity collection has an unsupported
